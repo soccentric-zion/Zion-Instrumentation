@@ -10,6 +10,7 @@ stages:
       $SUDO apt-get update
       $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y make git curl ca-certificates
       command -v docker >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+      docker buildx version >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-buildx
       $SUDO docker info >/dev/null 2>&1 || $SUDO systemctl start docker
   # Build and test share one container so build output carries over.
   - name: build-test
