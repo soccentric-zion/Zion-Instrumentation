@@ -33,7 +33,6 @@ instrumentation/
   system/       systemd units, sysusers.d, tmpfiles.d, udev, default YAML set
   test/         unit, contract, integration harness, fault injection,
                 secret-leak
-  yocto/        bitbake recipe (installs; carries no system files of its own)
   docs/         generated interface reference (docgen.py, cannot drift)
 ```
 
