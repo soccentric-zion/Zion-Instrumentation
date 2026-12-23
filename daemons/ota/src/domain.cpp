@@ -4,7 +4,7 @@
 //  Copyright (C) 2026 SoCcentric
 //  Author: Sandesh Ghimire (sandesh@soccentric)
 //
-//  Licensed under the MIT License; see the LICENSE file in the repository root.
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
 //
 //  NO WARRANTY:
 //  This software is provided "AS IS", without warranty of any kind, either
@@ -18,7 +18,7 @@
  * @brief ota domain implementation (REQ §7.9): signature and integrity verification, staging to the inactive slot, post-boot confirmation with automatic rollback, anti-rollback, and progress streaming.
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
- * @copyright (C) 2026 SoCcentric. Licensed under the MIT License.
+ * @copyright (C) 2026 SoCcentric. Licensed under AGPL-3.0-only.
  */
 
 #include "instr/ota/domain.h"

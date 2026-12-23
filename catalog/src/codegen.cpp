@@ -4,7 +4,7 @@
 //  Copyright (C) 2026 SoCcentric
 //  Author: Sandesh Ghimire (sandesh@soccentric)
 //
-//  Licensed under the MIT License; see the LICENSE file in the repository root.
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
 //
 //  NO WARRANTY:
 //  This software is provided "AS IS", without warranty of any kind, either
@@ -18,7 +18,7 @@
  * @brief Implementation of the alarm catalog code generator (REQ §8): YAML catalog parsing, entry validation, and rendering of the shared C++ alarm-identity header.
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
- * @copyright (C) 2026 SoCcentric. Licensed under the MIT License.
+ * @copyright (C) 2026 SoCcentric. Licensed under AGPL-3.0-only.
  */
 
 #include "instr/catalog/codegen.h"

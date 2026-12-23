@@ -347,3 +347,12 @@ sanitizers and the secret-leak test are enforced in CI (Jenkinsfile).
 `integration_application` covers the colocated-application path end to end:
 a real gRPC client on a real socket against a live hub with the alarms and
 telemetry spokes attached.
+
+## License
+
+Dual licensed.
+
+- **AGPL-3.0-only:** free for personal use, education, research and prototyping. You can also ship it if you publish your source as the [AGPL](LICENSE) requires.
+- **Production license:** for products that keep their source closed, contact info@soccentric.com.
+
+Third-party code in this repository keeps its own license.

@@ -4,7 +4,7 @@
 //  Copyright (C) 2026 SoCcentric
 //  Author: Sandesh Ghimire (sandesh@soccentric)
 //
-//  Licensed under the MIT License; see the LICENSE file in the repository root.
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
 //
 //  NO WARRANTY:
 //  This software is provided "AS IS", without warranty of any kind, either
@@ -18,7 +18,7 @@
  * @brief Self-contained cryptographic primitives: SHA-256 (FIPS 180-4), HMAC-SHA256 (RFC 2104), X25519 (RFC 7748), ChaCha20 (RFC 8439), and HKDF-SHA256 (RFC 5869), tested against published vectors (REQ §.2, §, §10).
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
- * @copyright (C) 2026 SoCcentric. Licensed under the MIT License.
+ * @copyright (C) 2026 SoCcentric. Licensed under AGPL-3.0-only.
  */
 
 #include "instr/common/crypto.h"

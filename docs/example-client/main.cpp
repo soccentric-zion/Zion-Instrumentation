@@ -2,7 +2,7 @@
 //  Arches Instrumentation — minimal ApplicationApi client
 //
 //  Copyright (C) 2026 SoCcentric
-//  Licensed under the MIT License; see the LICENSE file in the repository root.
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
 // ============================================================================
 /**
  * @file docs/example-client/main.cpp
