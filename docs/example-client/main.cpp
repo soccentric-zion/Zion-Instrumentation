@@ -1,7 +1,7 @@
 // ============================================================================
 //  Arches Instrumentation — minimal ApplicationApi client
 //
-//  Copyright (C) 2026 SoCcentric
+//  Copyright (C) 2026 SOCCENTRIC
 //  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
 // ============================================================================
 /**
