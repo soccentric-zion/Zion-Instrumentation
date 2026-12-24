@@ -1023,6 +1023,12 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         reply->set_yaml((*doc).to_yaml());
         for (const auto& kv : (*doc).origins()) (*reply->mutable_origins())[kv.first] = origin_name(kv.second);
         reply->set_schema_version(core_.pst().schema_version());
+        const auto progress = core_.config_progress(req->daemon());
+        reply->set_apply_state(progress.state);
+        reply->set_apply_error(progress.error);
+        reply->set_change_id(progress.trial.change_id);
+        reply->set_undone_change_id(progress.trial.undone.change_id);
+        reply->set_undone_reason(progress.trial.undone.reason);
         return grpc::Status::OK;
     }
 

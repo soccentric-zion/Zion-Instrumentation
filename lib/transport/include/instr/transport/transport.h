@@ -107,6 +107,8 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
         std::vector<std::string> capabilities; ///< Capabilities advertised at registration.
         double backoff_base_s = 1.0; ///< Reconnect backoff base.
         double backoff_max_s = 5.0; ///< Reconnect backoff cap; the hub is local, so short.
+        double busy_pong_s = 5.0; ///< Sign of life while a config is being applied, which keeps the reader from answering pings.
+        double max_apply_s = 120.0; ///< No sign of life past this: the daemon hangs.
         size_t max_queue_bytes = 4 * 1024 * 1024; ///< Outbound frames kept while istate is away or slow; the oldest go first.
     };
 
@@ -328,9 +330,19 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
         auto rw = stub->Channel(&cctx);
         // Writer thread.
         std::atomic<bool> stream_ok{true};
-        std::thread writer([this, &rw, &stream_ok] {
+        std::atomic<bool> applying{false};
+        std::thread writer([this, &rw, &stream_ok, &applying] {
+            using Clock = std::chrono::steady_clock;
+            Clock::time_point began{}, last{};
             while (running_.load() && stream_ok.load())
             {
+                const auto now = Clock::now();
+                if (!applying) began = last = now;
+                else if (std::chrono::duration<double>(now - last).count() >= opts_.busy_pong_s && std::chrono::duration<double>(now - began).count() < opts_.max_apply_s)
+                {
+                    last = now;
+                    send_pong(0); // any pong counts as a sign of life
+                }
                 SpokeFrame f;
                 {
                     std::unique_lock<std::mutex> lk(mu_);
@@ -358,7 +370,9 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
             if (hf.has_config())
             {
                 std::string reason;
+                applying = true;
                 if (config_handler_) reason = config_handler_(hf.config());
+                applying = false;
                 if (reason.empty())
                 {
                     config_revision_ = hf.config().revision();

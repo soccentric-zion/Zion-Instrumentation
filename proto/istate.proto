@@ -31,6 +31,18 @@ message ConfigSnapshot {
   string yaml   = 2;
   map<string, string> origins = 3;  // dot-path → origin name
   string schema_version = 4;
+  // What the daemon made of the document above. SetConfig only stores and sends
+  // it, so read this until it is applied or failed.
+  //   applying  sent, or about to be; no answer yet
+  //   applied   in force
+  //   failed    stored, but not or not completely in force: apply_error
+  //   waiting   the daemon is not connected; it gets the document when it is
+  // Empty when no daemon receives it.
+  string apply_state = 5;
+  string apply_error = 6;
+  string change_id   = 7;          // network change that waits for ConfirmChange
+  string undone_change_id = 8;     // last network change that was undone ...
+  string undone_reason    = 9;     // ... and why
 }
 
 message SetConfigRequest {

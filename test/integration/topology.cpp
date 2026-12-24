@@ -346,6 +346,42 @@ TEST(Topology, ProtoSchemaMismatchIsRefusedAtRegistration)
     ch.stop();
 }
 
+/// @brief A daemon that takes long to apply its config still shows that it is alive, for a limited time.
+TEST(Topology, SlowApplyIsNotAHang)
+{
+    Topology t;
+    using ChannelT = transport::SpokeChannel<monitord::MonitorHub, monitord::MonitorSpokeFrame, monitord::MonitorHubFrame>;
+    ChannelT::Options o;
+    o.target = t.target("monitord");
+    o.daemon = "monitord";
+    o.build_version = "1.0.0";
+    o.busy_pong_s = 0.1;
+    o.max_apply_s = 1.0;
+    ChannelT ch(std::move(o), t.log);
+    std::atomic<bool> begun{false}, release{false};
+    ch.set_config_handler([&](const common::ConfigDelivery&) {
+        begun = true;
+        while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return std::string("too slow");
+    });
+    ch.start();
+    ASSERT_TRUE(wait_for([&] { return ch.registered(); }));
+    if (!begun) (void)t.core->deliver_config("monitord");
+    ASSERT_TRUE(wait_for([&] { return begun.load(); }));
+    auto pongs = [&] { return (*t.core->orchestrator().spoke("monitord"))->pongs_received; };
+    EXPECT_TRUE(wait_for([&] { return pongs() >= 3; }));
+    EXPECT_EQ(t.core->config_progress("monitord").state, "applying");
+    // Past max_apply_s it is silent, so a real hang is still found.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+    const auto late = pongs();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(pongs(), late);
+    release = true;
+    EXPECT_TRUE(wait_for([&] { return t.core->config_progress("monitord").state == "failed"; }));
+    EXPECT_EQ(t.core->config_progress("monitord").error, "too slow");
+    ch.stop();
+}
+
 /// @brief Registration metadata (build, proto, capabilities) reaches the orchestrator.
 TEST(Topology, RegistrationMetadataReachesTheOrchestrator)
 {
@@ -539,12 +575,23 @@ TEST(Topology, NetworkChangeIsConfirmedOrUndoneOverTheApi)
         EXPECT_TRUE((keep ? stub->ConfirmChange(&c, q, &a) : stub->RevertChange(&c, q, &a)).ok());
         return a;
     };
+    auto progress = [&] {
+        grpc::ClientContext c;
+        istate::GetConfigRequest q;
+        q.set_daemon("networkd");
+        istate::ConfigSnapshot snap;
+        EXPECT_TRUE(stub->GetConfig(&c, q, &snap).ok());
+        return snap;
+    };
     EXPECT_NE(set("dns: {servers: [nonsense]}\n").error().find("[/dns/servers/0]"), std::string::npos);
     auto r = set("dns: {servers: [10.0.0.1]}\ninterfaces: [{name: end0, type: ethernet}]\n");
     ASSERT_TRUE(r.ok()) << r.error();
     ASSERT_FALSE(r.change_id().empty());
     EXPECT_EQ(r.confirm_within_s(), 60u);
     EXPECT_EQ(finish(true, r.change_id()).code(), "unavailable") << "networkd is not even connected";
+    EXPECT_EQ(progress().apply_state(), "waiting");
+    EXPECT_EQ(progress().change_id(), r.change_id());
+    EXPECT_EQ(progress().undone_change_id(), "");
     EXPECT_TRUE(finish(false, r.change_id()).ok());
     EXPECT_EQ(finish(false, r.change_id()).code(), "not-found");
     EXPECT_EQ(t.core->config_service().get("networkd")->to_yaml().find("10.0.0.1"), std::string::npos);

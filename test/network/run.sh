@@ -137,6 +137,11 @@ check "host settings need no confirmation" grep -q '"change_id": *""' <<<"$out"
 check "the host name is set" wait_for 10 c sh -c 'test "$(hostname)" = line-3 && grep -qx line-3 /etc/hostname'
 check "the time zone is set" wait_for 10 c sh -c 'readlink /etc/localtime | grep -q Asia/Kathmandu'
 check "chrony has the server" wait_for 10 c sh -c 'chronyc -n sources | grep -q 10.50.0.1'
+c sh -c 'mkdir -p /run/systemd/system/systemd-hostnamed.service.d; printf "[Service]\nExecStartPre=/bin/sleep 14\n" > /run/systemd/system/systemd-hostnamed.service.d/slow.conf; systemctl daemon-reload; systemctl stop systemd-hostnamed'
+printf 'hostname: line-4\n' | set_config >/dev/null
+check "a slow hostnamed is waited for" wait_for 45 c sh -c 'test "$(hostname)" = line-4'
+check "and the settings count as applied" wait_for 20 applied
+c sh -c 'rm -r /run/systemd/system/systemd-hostnamed.service.d; systemctl daemon-reload'
 c cp /tmp/key /run/lan-key
 check "SSH accepts the key" wait_for 10 lan ssh -i /run/lan-key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes zion@10.50.0.7 true
 printf 'ssh: {enabled: false, authorized_keys: []}\n' | set_config >/dev/null

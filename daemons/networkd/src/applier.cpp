@@ -250,6 +250,28 @@ bool SystemApplier::command(const std::vector<std::string>& argv)
     return false;
 }
 
+/// @brief Call a D-Bus service that is started on demand; while it is not there yet, try again.
+/// @param what What the call sets, for the message.
+/// @param argv The busctl command.
+void SystemApplier::call_service(const std::string& what, const std::vector<std::string>& argv)
+{
+    // Not in the list: refusals such as "Access denied" or "Invalid static hostname". Those stay.
+    static const char* const not_there_yet[] = {"timed out", "Timed out", "Timeout", "timeout", "did not reply", "not reply", "Failed to connect", "not provided by any", "Could not activate", "Transport endpoint", "Connection reset", "disconnected", "start request repeated"};
+    const auto deadline = Clock::now() + std::chrono::duration<double>(service_wait_s_);
+    for (;;)
+    {
+        const CommandOutput r = runner_.run(argv);
+        if (r.rc == 0) return;
+        const bool again = r.rc == 124 || std::any_of(std::begin(not_there_yet), std::end(not_there_yet), [&](const char* s) { return r.text.find(s) != std::string::npos; });
+        if (!again || Clock::now() >= deadline)
+        {
+            errors_.push_back(what + " could not be set: " + (r.text.empty() ? "error " + std::to_string(r.rc) : r.text));
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::duration<double>(service_pause_s_));
+    }
+}
+
 // ---------------- SystemApplier: parts ----------------
 
 /// @brief Private key per tunnel, made on first use. A tunnel without one is dropped from @p s.
@@ -466,7 +488,7 @@ void SystemApplier::apply_time(const Settings& s, const Files& wanted)
     if (at != std::string::npos) current = current.substr(at + std::strlen("zoneinfo/"));
     static const std::set<std::string> utc = {"UTC", "Universal", "Etc/UTC", "Etc/Universal", "Zulu", "Etc/Zulu"};
     if (current == s.timezone || (utc.count(current) && utc.count(s.timezone))) return;
-    command({"busctl", "call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1", "org.freedesktop.timedate1", "SetTimezone", "sb", s.timezone, "false"});
+    call_service("the time zone", {"busctl", "call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1", "org.freedesktop.timedate1", "SetTimezone", "sb", s.timezone, "false"});
 }
 
 /// @brief Static host name.
@@ -476,7 +498,7 @@ void SystemApplier::apply_hostname(const Settings& s)
     char current[256] = {};
     ::gethostname(current, sizeof(current) - 1);
     if (s.hostname == current) return;
-    command({"busctl", "call", "org.freedesktop.hostname1", "/org/freedesktop/hostname1", "org.freedesktop.hostname1", "SetStaticHostname", "sb", s.hostname, "false"});
+    call_service("the host name", {"busctl", "call", "org.freedesktop.hostname1", "/org/freedesktop/hostname1", "org.freedesktop.hostname1", "SetStaticHostname", "sb", s.hostname, "false"});
 }
 
 /// @copydoc IApplier::apply

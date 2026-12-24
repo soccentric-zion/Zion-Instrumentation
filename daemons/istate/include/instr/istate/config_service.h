@@ -250,6 +250,15 @@ class ConfigService
     /// @param change_id The change.
     /// @return Its state; neither waiting nor undone means that it stays.
     ChangeState change_state(const std::string& change_id) const;
+    /// @brief The guarded change that waits, and the last one that was undone.
+    struct Trial
+    {
+        std::string change_id;      ///< Empty when none waits.
+        bool applied = false;       ///< The daemon has applied it.
+        ChangeEvent undone;         ///< Empty id when none was undone since the start.
+    };
+    /// @brief Look at the guarded change.
+    Trial trial() const;
     /// @}
 
     /// @brief Work on the stored documents while nothing else reads or changes one.

@@ -113,6 +113,51 @@ struct Device
 
 } // namespace
 
+/// @brief A host setting is not in force when it is stored: the outcome comes from networkd.
+TEST(ConfigProgress, FollowsTheDocumentToTheDaemon)
+{
+    Device d;
+    d.ack(); // attached
+    ASSERT_TRUE(d.set("hostname: b\n").ok);
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applying");
+    d.ack(false, "the host name could not be set: timed out");
+    EXPECT_EQ(d.core->config_progress("networkd").state, "failed");
+    EXPECT_EQ(d.core->config_progress("networkd").error, "the host name could not be set: timed out");
+    ASSERT_TRUE(d.set("hostname: c\n").ok);
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applying") << "the answer was about the change before";
+    d.ack();
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applied");
+    EXPECT_EQ(d.core->config_progress("networkd").error, "");
+    d.networkd_up = false;
+    ASSERT_TRUE(d.set("hostname: d\n").ok);
+    EXPECT_EQ(d.core->config_progress("networkd").state, "waiting");
+    d.networkd_up = true;
+    ASSERT_TRUE(d.core->deliver_config("networkd"));
+    d.ack();
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applied");
+    EXPECT_EQ(d.core->config_progress("no-such-daemon").state, "");
+}
+
+/// @brief A network change that cannot be applied is undone, and the reason stays readable.
+TEST(ConfigProgress, TellsWhyANetworkChangeWasUndone)
+{
+    Device d;
+    d.ack();
+    const auto r = d.set(kStatic);
+    ASSERT_FALSE(r.change_id.empty());
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applying") << "not sent yet";
+    EXPECT_EQ(d.core->config_progress("networkd").trial.change_id, r.change_id);
+    d.pass(1);
+    d.ack(false, "no such device");
+    auto p = d.core->config_progress("networkd");
+    EXPECT_EQ(p.state, "applying") << "the previous settings are on their way";
+    EXPECT_EQ(p.trial.change_id, "");
+    EXPECT_EQ(p.trial.undone.change_id, r.change_id);
+    EXPECT_NE(p.trial.undone.reason.find("no such device"), std::string::npos);
+    d.ack();
+    EXPECT_EQ(d.core->config_progress("networkd").state, "applied");
+}
+
 /// @brief The reply leaves before the change goes out, and a confirmed change stays.
 TEST(ChangeGuard, ConfirmedChangeStays)
 {

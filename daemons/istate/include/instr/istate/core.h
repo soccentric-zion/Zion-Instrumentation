@@ -351,6 +351,16 @@ class IstateCore
     /// @param daemon Daemon to query.
     /// @return The last ack state for the daemon.
     ConfigAckState config_ack_state(const std::string& daemon) const;
+    /// @brief How far the stored document of a daemon has got.
+    struct ConfigProgress
+    {
+        std::string state;               ///< applying, applied, failed, waiting; empty when no daemon receives it.
+        std::string error;               ///< Why it failed.
+        ConfigService::Trial trial;      ///< Network change on trial, for networkd.
+    };
+    /// @brief Progress of a daemon's document.
+    /// @param daemon Daemon to query.
+    ConfigProgress config_progress(const std::string& daemon) const;
     /// @}
 
     /// @brief System info for the Configuration API.
@@ -479,6 +489,7 @@ class IstateCore
     std::mutex deliver_mu_;            ///< One delivery at a time: the last one sent holds the newest document.
     mutable std::mutex config_mu_;     ///< Guards config_revisions_/config_acks_.
     std::map<std::string, uint64_t> config_revisions_;    ///< Delivered revision per daemon.
+    std::map<std::string, bool> config_sent_;             ///< Whether that revision got out.
     std::map<std::string, ConfigAckState> config_acks_;   ///< Last ack per daemon.
 
     std::map<uint64_t, std::shared_ptr<PendingRelay>> pending_relays_;   ///< In-flight command relays.

@@ -33,6 +33,12 @@ An empty `change_id` means that the change is final. Host name, time zone, time 
 
 A change from HQ or an application has nobody to confirm it. If HQ was online before the change, it is kept when HQ is online at the end of the window and reverted otherwise. If HQ was not online before, HQ is not asked and the change is kept. A confirmation by an operator is always final.
 
+### Stored is not applied
+
+`SetConfig` answers as soon as the document is stored. Whether it is in force is in `GetConfig`: `apply_state` is `applying`, `applied`, `failed` (with `apply_error`) or `waiting` when the daemon is not connected. Read it until it is `applied` or `failed`, and do not tell a user before that a setting is in force. After `failed` the document stays stored, the parts that worked are in force, and `networkd` tries again at the next change or boot. `hostnamed` and `timedated` start on demand; `networkd` waits up to a minute for them.
+
+A network change that was undone is named in `undone_change_id`, with the reason in `undone_reason`.
+
 Timeline events (`StreamEvents`): `config_change` with `"state"` `pending`, `confirmed` or `reverted`, the `change_id`, and a `reason` for a revert.
 
 ## Sections

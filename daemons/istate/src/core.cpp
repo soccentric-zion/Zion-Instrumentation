@@ -624,6 +624,7 @@ bool IstateCore::deliver_config(const std::string& daemon)
     {
         std::lock_guard<std::mutex> lk(config_mu_);
         rev = ++config_revisions_[daemon];
+        config_sent_[daemon] = true; // the answer can arrive before the relay returns
     }
     transport::GenericHubMsg m;
     m.has_config = true;
@@ -646,6 +647,11 @@ bool IstateCore::deliver_config(const std::string& daemon)
     // Noted first: the answer can arrive before the relay returns.
     if (!change.empty()) config_service_.change_delivered(change, rev);
     const bool sent = relay(daemon, m);
+    if (!sent)
+    {
+        std::lock_guard<std::mutex> lk(config_mu_);
+        config_sent_[daemon] = false;
+    }
     if (!sent && !change.empty()) config_service_.change_delivered(change, 0);
     return sent;
 }
@@ -732,6 +738,31 @@ IstateCore::ConfigAckState IstateCore::config_ack_state(const std::string& daemo
     std::lock_guard<std::mutex> lk(config_mu_);
     auto it = config_acks_.find(daemon);
     return it == config_acks_.end() ? ConfigAckState{} : it->second;
+}
+
+/// @copydoc config_progress
+IstateCore::ConfigProgress IstateCore::config_progress(const std::string& daemon) const
+{
+    ConfigProgress p;
+    const auto spoke = orchestrator_.spoke(daemon);
+    if (!spoke.ok()) return p;
+    if (daemon == "networkd") p.trial = config_service_.trial();
+    // A daemon that went away without a word is degraded and not live.
+    const bool connected = (*spoke)->state == SpokeState::Ready || ((*spoke)->state == SpokeState::Degraded && (*spoke)->live);
+    std::lock_guard<std::mutex> lk(config_mu_);
+    const auto rev = config_revisions_.find(daemon);
+    const auto sent = config_sent_.find(daemon);
+    const auto ack = config_acks_.find(daemon);
+    const bool out = rev != config_revisions_.end() && sent != config_sent_.end() && sent->second;
+    const bool answered = out && ack != config_acks_.end() && ack->second.revision >= rev->second;
+    if (!p.trial.change_id.empty() && !p.trial.applied) p.state = connected ? "applying" : "waiting";
+    else if (answered)
+    {
+        p.state = ack->second.applied ? "applied" : "failed";
+        p.error = ack->second.applied ? "" : ack->second.reason;
+    }
+    else p.state = out && connected ? "applying" : "waiting";
+    return p;
 }
 
 /// @brief Render system info for the Configuration API.

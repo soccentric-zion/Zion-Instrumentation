@@ -282,6 +282,34 @@ TEST_F(Device, FailedReloadIsRepeated)
     EXPECT_NE(commands().find("networkctl reload"), std::string::npos) << commands();
 }
 
+/// @brief hostnamed starts on demand: a call that finds it too slow is repeated until it answers.
+TEST_F(Device, WaitsForASlowHostnamed)
+{
+    applier->set_service_wait_s(5, 0.01);
+    int calls = 0;
+    fail = [&](const std::string& c) { return c.find("SetStaticHostname") != std::string::npos && ++calls < 4 ? 124 : 0; };
+    EXPECT_EQ(apply("hostname: slow-1\n"), std::vector<std::string>{});
+    EXPECT_EQ(calls, 4);
+}
+
+/// @brief When it never answers, or refuses, the reason is reported and the rest is applied.
+TEST_F(Device, UnsettableHostNameIsReported)
+{
+    applier->set_service_wait_s(0.1, 0.01);
+    int calls = 0;
+    fail = [&](const std::string& c) { return c.find("SetStaticHostname") != std::string::npos ? (++calls, 124) : 0; };
+    auto errors = apply("hostname: never-1\ntimezone: Asia/Kathmandu\n");
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(errors[0].rfind("the host name could not be set", 0), 0u) << errors[0];
+    EXPECT_GT(calls, 1);
+    EXPECT_NE(commands().find("SetTimezone"), std::string::npos);
+    calls = 0;
+    fail = [&](const std::string& c) { return c.find("SetStaticHostname") != std::string::npos ? (++calls, 1) : 0; };
+    errors = apply("hostname: never-1\n");
+    EXPECT_EQ(errors.size(), 1u);
+    EXPECT_EQ(calls, 1) << "a refusal is not repeated";
+}
+
 /// @brief Arguments reach a program as they are, and a program that hangs is ended.
 TEST(ProcessRunnerTest, NoShellAndATimeLimit)
 {

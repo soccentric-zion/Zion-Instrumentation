@@ -142,6 +142,14 @@ class SystemApplier : public IApplier
     {
         link_wait_s_ = s;
     }
+    /// @brief How long to wait for hostnamed and timedated, which start on demand and slowly on a busy boot.
+    /// @param s Seconds.
+    /// @param pause_s Pause between two attempts.
+    void set_service_wait_s(double s, double pause_s)
+    {
+        service_wait_s_ = s;
+        service_pause_s_ = pause_s;
+    }
 
   private:
     using Files = std::map<std::string, settings::File>;
@@ -162,10 +170,13 @@ class SystemApplier : public IApplier
     bool link_exists(const std::string& name) const;
     bool wait_for_link(const std::string& name) const;
     bool command(const std::vector<std::string>& argv);
+    void call_service(const std::string& what, const std::vector<std::string>& argv);
 
     std::string root_;                                 ///< Path prefix.
     CommandRunner& runner_;                            ///< Runs the commands.
     double link_wait_s_ = 3.0;                         ///< Patience for a new interface.
+    double service_wait_s_ = 60.0;                     ///< Patience for a service that starts on demand.
+    double service_pause_s_ = 1.0;                     ///< Between two attempts.
     bool unsure_ = true;                               ///< Files may not be in force: just started, or the last apply failed.
     std::vector<std::string> errors_;                  ///< Problems of the current apply.
     std::map<std::string, std::string> public_keys_;   ///< Tunnel name → public key.

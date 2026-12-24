@@ -188,6 +188,13 @@ ConfigService::ChangeState ConfigService::change_state(const std::string& change
     return {!pending_.id.empty(), pending_.id, false, ""};
 }
 
+/// @copydoc trial
+ConfigService::Trial ConfigService::trial() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return {pending_.id, pending_.applied, undone_};
+}
+
 /// @copydoc change_delivered
 void ConfigService::change_delivered(const std::string& change_id, uint64_t revision)
 {
