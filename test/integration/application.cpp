@@ -121,7 +121,6 @@ struct AppTopology
         opts.build_version = "application-test";
         opts.liveness_hang_timeout_s = 60;
         fs.mkdirs("/pst");
-        plat.set_hq_reachable(true);
         if (crashed) fs.write("/pst/state/istate/has-run", "1");
 
         core = std::make_unique<IstateCore>(opts, fs, plat, ts, log);

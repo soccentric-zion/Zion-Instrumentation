@@ -33,7 +33,6 @@
 #include "instr/common/alarm_codec.h"
 #include "instr/common/crypto.h"
 #include "instr/common/frames.h"
-#include "instr/common/spool.h"
 #include "instr/istate/orchestrator.h"
 #include "instr/transport/transport.h"
 
@@ -130,16 +129,4 @@ TEST(ContractAlarmIds, SameSchemeForAlarmsAndFaults)
     EXPECT_EQ(da->domain, AlarmDomain::Hardware);
     EXPECT_EQ(flt->domain, AlarmDomain::Fault);
     EXPECT_EQ(alarm_id_string(fault), "0x5_05_3_0008");
-}
-
-/// @brief The spool drop-priority order is the contractual one: telemetry first, alarms/faults never.
-TEST(ContractSpool, DropPriorityOrderIsContractual)
-{
-    // §11: oldest telemetry first, then log refs, then events; alarms and
-    // faults protected. The enum ordering encodes the contract.
-    EXPECT_EQ(int(SpoolPriority::Telemetry), 0);
-    EXPECT_EQ(int(SpoolPriority::LogRef), 1);
-    EXPECT_EQ(int(SpoolPriority::Event), 2);
-    EXPECT_EQ(int(SpoolPriority::Fault), 3);
-    EXPECT_EQ(int(SpoolPriority::Alarm), 4);
 }

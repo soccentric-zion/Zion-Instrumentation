@@ -1292,29 +1292,6 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         return grpc::Status::OK;
     }
 
-    /// @brief Configuration API: provisioning/enrollment state.
-    /// @param reply Receives the state.
-    /// @return gRPC status.
-    grpc::Status GetEnrollmentStatus(grpc::ServerContext*, const istate::EnrollmentRequest*, istate::EnrollmentStatus* reply) override
-    {
-        reply->set_state(core_.provisioner().state_name(core_.provisioner().state()));
-        reply->set_hostname(core_.platform().hostname());
-        if (HqClient* hq = core_.hq())
-        {
-            const auto link = hq->status();
-            reply->set_hq_endpoint(link.endpoint);
-            reply->set_tunnel_up(link.state == "online");
-        }
-        return grpc::Status::OK;
-    }
-
-    /// @brief Configuration API: retired. There is no enrollment key; pairing again renews the HQ credential.
-    /// @return UNIMPLEMENTED.
-    grpc::Status RotateKey(grpc::ServerContext*, const istate::RotateKeyRequest*, common::Ack*) override
-    {
-        return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "pair with HQ again to renew the credential");
-    }
-
     /// @brief Configuration API: relay a command to a spoke, correlated to its ack.
     /// @param req Relay request (daemon, op, args).
     /// @param reply Receives the spoke's ack.

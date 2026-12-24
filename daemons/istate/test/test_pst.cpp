@@ -105,6 +105,18 @@ TEST(PstStore, SchemaVersionAndMigration)
     EXPECT_EQ((*doc).get_int("interval"), 42);
 }
 
+/// @brief An earlier release stored hq_endpoint, which the schema no longer has.
+TEST(PstStore, HqEndpointOfAnEarlierReleaseIsDropped)
+{
+    PstFixture f;
+    f.pst.mount();
+    ASSERT_TRUE(f.pst.write_protected("system/istate/config.yaml", "enabled: true\nhq_endpoint: \"hq:50051\"\n").ok());
+    auto doc = f.pst.load_config("istate");
+    ASSERT_TRUE(doc.ok());
+    EXPECT_EQ(doc->to_yaml().find("hq_endpoint"), std::string::npos);
+    EXPECT_NE(doc->to_yaml().find("enabled"), std::string::npos);
+}
+
 /// @brief A system reset is ordered; who asked is known once root has done it.
 TEST(PstStore, SystemResetIsOrdered)
 {

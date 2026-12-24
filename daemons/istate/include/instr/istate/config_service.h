@@ -17,8 +17,8 @@
  * @file daemons/istate/include/instr/istate/config_service.h
  * @brief configuration service (REQ §9, §10). Every key carries an
  *
- * origin; HQ pushes are signed and verified on device (tunnel compromise
- * alone must not reconfigure a fleet); audit trail records who changed
+ * origin; HQ pushes are signed and verified on device (whoever
+ * controls the connection must not reconfigure a fleet); audit trail records who changed
  * what, when, from where; drift report exposes effective config.
  *
  * @author Sandesh Ghimire (sandesh@soccentric)
@@ -53,7 +53,7 @@ struct AuditEntry
     uint64_t seq = 0;             ///< Monotonic entry sequence.
     int64_t wall_unix_s = 0;      ///< Wall time of the action.
     std::string actor;            ///< Who (local operator / hq / app).
-    std::string source;           ///< From where (configuration-ui / hq-tunnel / local-console).
+    std::string source;           ///< From where (configuration-ui / hq / local-console).
     std::string action;           ///< config_set / update / remote_access / reset.
     std::string detail_json;      ///< Action detail.
 };

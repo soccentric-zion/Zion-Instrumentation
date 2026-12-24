@@ -196,9 +196,6 @@ class NativePlatform : public IPlatform
 /// @param max_lines Maximum lines returned.
 /// @return Log lines, or an error.
     Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) override;
-    /// @brief True when HQ is currently reachable.
-    /// @return True when HQ is currently reachable.
-    bool hq_reachable() override;
     /// @brief Measured-boot attestation state (§10).
     /// @return Measured-boot attestation state (§10).
     MeasuredBootState measured_boot() override;

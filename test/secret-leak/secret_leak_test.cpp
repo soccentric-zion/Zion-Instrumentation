@@ -68,7 +68,6 @@ TEST(SecretLeak, BackupArchivesExcludeKeysAndEncrypt)
     istate::ConfigBackup source(pst, fs);
     ASSERT_TRUE(pst.write_protected("system/networkd/config.yaml", "mode: dhcp\n").ok());
     fs.write("/pst/system/networkd/wg-private.key", "WG-SECRET-KEY-DO-NOT-LEAK");
-    fs.write("/pst/system/networkd/wg-peer.yaml", "{\"hq\":1}");
     fs.write("/pst/system/istate/hq-link.yaml", "device_key: HQ-CREDENTIAL");
     fs.write("/pst/factory/identity/.secret", "FACTORY-SECRET");
     fs.write("/pst/webconfig/accounts.db", "ACCOUNT");

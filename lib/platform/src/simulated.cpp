@@ -328,12 +328,6 @@ Result<std::vector<std::string>> SimulatedPlatform::journal_lines(const std::str
     if (out.size() > max_lines) out.erase(out.begin(), out.end() - long(max_lines));
     return Result<std::vector<std::string>>::good(std::move(out));
 }
-/// @brief True when HQ is currently reachable.
-bool SimulatedPlatform::hq_reachable()
-{
-    return hq_reachable_;
-}
-
 } // namespace platform
 } // namespace instr
 // ---- §5 additions: partition topology, time sources, CAN, measured boot ----

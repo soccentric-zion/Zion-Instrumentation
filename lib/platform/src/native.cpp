@@ -817,12 +817,6 @@ Result<std::vector<std::string>> NativePlatform::journal_lines(const std::string
     return Result<std::vector<std::string>>::good(std::move(out));
 }
 
-/// @brief True when HQ is currently reachable.
-bool NativePlatform::hq_reachable()
-{
-    return read_file("/run/instrumentation/tunnel-up").ok();
-}
-
 } // namespace platform
 } // namespace instr
 // ---- §5 additions: partition topology, SMART, time sources, CAN, attestation ----

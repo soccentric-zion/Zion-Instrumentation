@@ -83,7 +83,7 @@ struct SpokeInfo
 };
 
 /// @brief Startup order (§7.1): istate → Faults, monitord, Hardware → Alarms,
-/// LogManager, Telemetry → networkd → OTA, Backup → tunnel and HQ session.
+/// LogManager, Telemetry → networkd → OTA, Backup → HQ session.
 ///
 /// The HQ session is last and never a precondition for local operation.
 /// Observation daemons start early so boot-window anomalies are captured.

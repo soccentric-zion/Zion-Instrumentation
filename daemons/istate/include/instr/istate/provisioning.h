@@ -17,10 +17,8 @@
  * @file daemons/istate/include/instr/istate/provisioning.h
  * @brief provisioning state machine (REQ §6.2)
  *
- * Virgin detection → default generation → entropy check → WireGuard keypair
- * generated on device (private key never leaves) → factory-signed enrollment
- * → HQ returns tunnel configuration → operational. Key rotation without a
- * site visit: regenerate, re-enroll, no factory involvement.
+ * First boot: identity from the SOM or a generated one that is kept, defaults,
+ * operational. HQ is not involved; pairing with it is hq_link.h.
  *
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026

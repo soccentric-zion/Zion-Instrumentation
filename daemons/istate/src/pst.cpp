@@ -35,6 +35,7 @@ namespace istate
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc)
 {
     static const std::map<std::string, std::vector<std::string>> retired = {
+        {"istate", {"hq_endpoint"}},
         {"ota", {"swupdate_binary", "confirm_timeout_s", "tick_interval_s"}},
         {"backup", {"paths", "excludes", "destination", "local_dir"}},
     };

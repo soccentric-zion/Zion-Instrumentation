@@ -7,7 +7,7 @@ integration and test suite. Descriptors for other boards are included.
 **Ten daemons, one external face.** `istate` is the hub: system state,
 provisioning, persistent configuration, orchestration, and the only process
 with an external interface (local gRPC-over-UDS for Configuration, gRPC over
-a WireGuard tunnel to HQ). The nine spokes — `networkd`, `monitord`,
+TLS to HQ). The nine spokes — `networkd`, `monitord`,
 `hardware`, `faults`, `alarms`, `logmanager`, `telemetry`, `ota`, `backup` —
 talk to istate and to nothing else (R1). `Configuration` (the local web UI)
 is architecturally identical to a spoke: a gRPC-over-UDS client of istate.
@@ -17,7 +17,7 @@ instrumentation/
   proto/        one .proto per daemon + common.proto (R3: one wire format)
   lib/
     common/     config+origins, JSON+schema validation, logging, timestamps,
-                rate limiter, disk spool, atomic writes, crypto (SHA-256,
+                rate limiter, atomic writes, crypto (SHA-256,
                 HMAC, X25519, ChaCha20, HKDF), command tables, tar, ctrl
                 framing, daemon skeleton
     platform/   abstraction layer + complete simulated implementation +
@@ -37,31 +37,29 @@ instrumentation/
 
 ## Topology
 
-Everything below the `device` line runs on-box; HQ lives off-device behind
-the tunnel. istate is the hub and the only process with an external face
-(R2); the nine spokes, Configuration and colocated applications are all
+Everything below the `device` line runs on-box; HQ lives off-device.
+istate is the hub and the only process with an external face (R2); the nine spokes, Configuration and colocated applications are all
 gRPC-over-UDS clients of istate and of nothing else (R1).
 
 ```
                                       ┌─────────────────────────────────────────────────────────────────────┐
                                       │                        HQ — cloud fleet plane                       │
                                       │fleet management · configuration · monitoring                        │
-                                      │verifies enrollment vs manufacturing record                          │
-                                      │returns tunnel configuration (WireGuard)                             │
-                                      │signs config pushes · uploads OTA artifacts                          │
-                                      │ingests telemetry · faults · alarms · log bundle refs                │
+                                      │pairs a device by one-time token, gives it a credential              │
+                                      │stores every report exactly once, by its number                      │
+                                      │signs config pushes · serves update artifacts                        │
+                                      │ingests telemetry · faults · alarms · events · health · backups      │
                                       │staged canary rollout · auto-halt on regression                      │
-                                      │backpressure to devices · config-drift compare                       │
+                                      │config-drift compare                                                 │
                                       │devices report effective config vs intent                            │
                                       └──────────────────────────────────┬──────────────────────────────────┘
-        gRPC · HqPeer.Session — ONE bidirectional stream over the        │ ▲ north · DeviceFrame:
-        WireGuard tunnel · networkd brings the tunnel up, istate         │ │  telemetry batches · timeline events
-        owns the gRPC session · device identity = the WireGuard          │ │  fault events · log bundle refs
-        keypair, generated on device at first boot · the private         │ │  canary state · liveness pong
-        key never leaves the device                                      │ ▼ south · HqFrame:
-                                                                         │ │  signed config pushes · OTA commands
-                                                                         │ │  relayed commands · tunnel config
-                                                                         │ │  backpressure
+        gRPC over TLS · zionhq.agent AgentLink — ONE stream dialled by   │ ▲ north · numbered reports: telemetry, events,
+        istate, server certificate always verified · device identity =   │ │  faults, alarms, health, update progress,
+        the credential HQ issued at pairing, kept in                     │ │  config and command results
+        /pst/system/istate/hq-link.yaml (0600)                           │ ▼ south · acks of stored reports
+                                                                         │ │  signed config pushes · commands: backup,
+                                                                         │ │  restore, factory reset, apply update
+                                                                         │
  ════════ device ════════════════════════════════════════════════════════════════════════════════════════════════════
                                                                          │
 ┌───────────────────────────────┐   ┌────────────────────────────────────┴────────────────────────────────────┐
@@ -73,10 +71,10 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 │R5: only apps declare alarms;  │   │  schema mismatch → refuse the registration + raise an alarm             │
 │CRITICAL → needs_snapshot      │   │  streams: samples · fault events · telemetry batches ·                  │
 │Register / ReportMetrics (§7.8)│   │           OTA progress · log tail → fan-out to HQ AND Configuration     │
-│GetConfig / SetAppConfig —     │   │gRPC client → HQ: HqPeer.Session over the WG tunnel (R3: one             │
-│lands origin=app, never        │   │  wire format — gRPC/UDS on-box · gRPC/WireGuard to HQ)                  │
+│GetConfig / SetAppConfig —     │   │gRPC client → HQ: AgentLink over TLS (R3: one                            │
+│lands origin=app, never        │   │  wire format — gRPC/UDS on-box · gRPC/TLS to HQ)                        │
 │overwrites operator 'local'    │   │northbound spool: disk-backed · bounded · drains on reconnect ·          │
-│GetSystemInfo                  │   │  jittered backoff · honours HQ backpressure · drop policy:              │
+│GetSystemInfo                  │   │  jittered backoff · drop policy:                                        │
 │logs → app.log → logmanager    │   │  oldest telemetry first — NEVER alarms or faults                        │
 └───────────────────────────────┘   │config service: per-key origin — default / app / local / hq              │
                                     │  HQ pushes signed + verified on device · resets consult origin          │
@@ -87,9 +85,9 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 │every read/write is an istate  │──►│time: CLOCK_MONOTONIC + boot id on every record · re-stamp on            │
 │call — never touches systemd,  │   │  time-source lock — history never reorders                              │
 │network stack, update system   │   │startup: faults/monitord/hw → alarms/logmgr/telemetry →                  │
-│or /pst directly (§3.3)        │   │  networkd → ota/backup → tunnel + HQ session LAST (R10)                 │
-│pairing + enrollment live in   │   │/pst: SOLE writer (R4) · atomic temp→fsync→rename · redundant            │
-│istate; Config renders them    │   │  copy · both corrupt → boot unprovisioned + report                      │
+│or /pst directly (§3.3)        │   │  networkd → ota/backup → HQ session LAST (R10)                          │
+│pairing with HQ lives in       │   │/pst: SOLE writer (R4) · atomic temp→fsync→rename · redundant            │
+│istate; Config renders it      │   │  copy · both corrupt → boot unprovisioned + report                      │
 ├───────────────────────────────┤   └─────┬───────────────────────────────────────────────────────────────────┘
 │ConfigurationApi (gRPC/UDS):   │         │
 │GetSystemInfo · GetConfig ·    │ ┐───────┘
@@ -97,8 +95,8 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 │ListSpokes · SpokeControl      │ │                     │                                        │
 │Reset · StreamEvents/Logs      │ │   ┌─────────────────┴──────────────────┐   ┌─────────────────┴──────────────────┐
 │GetHealthScore · Budgets       │ │   │           networkd — R8            │   │              monitord              │
-│GetEnrollmentStatus ·          │ │   │owns ALL network-adjacent (R8):     │   │periodic resource sampling:         │
-│RotateKey · RelayCommand       │ │   │interfaces, wireless, routing, DNS, │   │cpu, memory, disk, thermal, power   │
+│PairHq · UnpairHq ·            │ │   │owns ALL network-adjacent (R8):     │   │periodic resource sampling:         │
+│GetHqLink · RelayCommand       │ │   │interfaces, wireless, routing, DNS, │   │cpu, memory, disk, thermal, power   │
 └───────────────────────────────┘ │   │firewall, SSH, port forwarding      │   │sources                             │
                                   │   │WireGuard tunnel bring-up; killing  │   │storage wear: eMMC lifetime, SD     │
 ┌───────────────────────────────┐ │   │changes auto-revert if HQ is not    │   │health, SMART                       │
@@ -124,7 +122,7 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 │R2 istate = only external face;│ ├─────────────────────┬────────────────────────────────────────┬
 │no other daemon knows HQ exists│ │                     │                                        │
 │R3 gRPC everywhere: UDS on-box,│ │   ┌─────────────────┴──────────────────┐   ┌─────────────────┴──────────────────┐
-│WireGuard to HQ · one IDL      │ │   │            alarms — R5             │   │             logmanager             │
+│TLS to HQ · one IDL            │ │   │            alarms — R5             │   │             logmanager             │
 │R4 istate alone writes /pst    │ │   │alarm state machine · declared by   │   │collects journal + app.log          │
 │R5 alarms declared, never      │ │   │apps ONLY, never inferred (R5)      │   │(instr-apps group, setgid)          │
 │inferred · R6 faults read-only │ │   │X.733 fields: probable cause,       │   │rotation · retention · level        │
@@ -132,7 +130,7 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 │networkd owns network-adjacent │ │   │notifications — HQ groups across    │   │bundles: tar on demand, fetched     │
 │R9 no #ifdefs outside platform │ │   │the fleet                           │   │via handle                          │
 │R10 degrade, don't block:      │ │   │escalation = config (HQ or local)   │   │live tail: filtered, rate-limited,  │
-│tunnel, HQ, spoke or clock loss│ │   │· auto-clear policy                 │   │auto-stop on timeout                │
+│HQ, spoke or clock loss        │ │   │· auto-clear policy                 │   │auto-stop on timeout                │
 │never stops the device         │ │   └────────────────────────────────────┘   └────────────────────────────────────┘
 └───────────────────────────────┘ │
                                   ├─────────────────────┬────────────────────────────────────────┬
@@ -166,7 +164,7 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
 
         nine spokes — gRPC-over-UDS to istate and to nothing else (R1) · no daemon-to-daemon links
         startup: istate → faults, monitord, hardware → alarms, logmanager, telemetry → networkd →
-        ota, backup → tunnel + HQ session LAST — never a precondition for local operation (R10)
+        ota, backup → HQ session LAST — never a precondition for local operation (R10)
 ```
 
 istate is the server on every spoke socket
@@ -179,7 +177,7 @@ telemetry batches, OTA progress, log tail), unary otherwise.
 
 | Spoke | Owns |
 |---|---|
-| `networkd` | interfaces, wireless, routing, DNS, firewall, SSH, the WireGuard tunnel, time daemons (R8) |
+| `networkd` | interfaces, wireless, routing, DNS, firewall, SSH, WireGuard tunnels, time daemons (R8) |
 | `monitord` | resource sampling, storage wear |
 | `hardware` | the only hardware writer — GPIO, LED, USB, CAN, display (R7) |
 | `faults` | kernel log observation, read-only (R6) |
@@ -196,43 +194,47 @@ gRPC-over-UDS client of istate, architecturally identical to a spoke (§3.3):
 
 - It holds no device state. Every read and write is an istate call; it never
   touches systemd, the network stack, the update system, or /pst directly.
-- Pairing and enrollment live in istate; Configuration renders the flow.
+- Pairing with HQ lives in istate; Configuration renders the flow.
 - Its surface is `ConfigurationApi` (`proto/istate.proto`): config read/write
   with origin tracking, spoke status and control, reset, event and log
-  streaming, health score, enrollment status, key rotation, relayed commands
-  and storage budgets.
+  streaming, health score, pairing with HQ, relayed commands and storage
+  budgets.
 
 ### istate ↔ HQ
 
-gRPC over the WireGuard tunnel: networkd brings the tunnel up, istate owns
-the gRPC session over it (§3.4) — one bidirectional stream, `HqPeer.Session`:
+istate dials HQ over TLS and keeps one bidirectional stream, `AgentLink`
+(`proto/zionhq/agent.proto`, owned by Zion-HQ; the copy here is byte-identical
+and `make test` checks it). There is no plaintext mode. The certificate is
+checked against the system's trust store, or a private CA given at pairing.
 
-- **Identity.** The WireGuard keypair is generated on the device at first
-  boot; the public key is signed with the factory identity and enrolled with
-  HQ. The private key never leaves the device.
-- **Northbound** (`DeviceFrame`): telemetry batches, timeline events, fault
-  events, log bundle references, canary state (fault rate, health score,
-  version) and liveness pongs.
-- **Southbound** (`HqFrame`): signed config pushes, OTA commands
-  (apply-artifact / confirm / rollback), generic relayed commands, tunnel
-  configuration and backpressure signals.
-- **Spool.** Telemetry, faults and log references are spooled to disk first
-  and drained when the tunnel comes up — nothing northbound depends on the
-  tunnel being available at the moment it is produced. Spool full drops
-  oldest telemetry first, never alarms or faults.
-- **Flood control.** Jittered exponential backoff on reconnect and on drain,
-  honouring HQ backpressure, so a site of hundreds of devices powering up
-  together does not stampede HQ.
-- **Config from HQ.** Pushes are signed and verified on device, then land in
-  /pst with origin `hq`; origin decides what a push or reset may overwrite,
-  so an operator's `local` edits survive (R4, §6). No OTA is needed to
+- **Pairing.** An operator enters HQ's address and a one-time token
+  (`PairHq`). HQ answers with the device's credential, kept with the address in
+  `/pst/system/istate/hq-link.yaml` (0600). `GetHqLink` reports the state:
+  unpaired, connecting, online, offline or rejected (pair again). `UnpairHq`
+  forgets HQ and works without it. Pairing survives a system reset, not a
+  factory reset.
+- **Reports.** Telemetry, events, faults, alarms, health, update progress,
+  command and configuration results are numbered and written to
+  `/pst/state/istate/hq-spool` before they are sent, and removed once HQ
+  confirms that it stored them. Outages and restarts neither lose nor repeat a
+  report. A full spool drops the oldest telemetry first, faults, alarms and
+  events only when nothing else is left, and says so.
+- **Commands.** Take a backup, restore one, factory reset, apply an update.
+  Each runs once per `command_id`, also across restarts, is refused after its
+  expiry and is always answered. Files travel over HTTPS; updates are checked
+  against size and SHA-256, and `bandwidth_limit_bytes_per_s` of the ota
+  daemon's configuration limits their download.
+- **Config from HQ.** A push is signed (Ed25519), names its device and carries
+  a revision. All its documents are valid or none is applied; keys an operator
+  set (`local`) stay and are named in the report. No OTA is needed to
   reconfigure any daemon.
-- **Degrade, don't block (R10).** Tunnel or HQ loss leaves the device fully
-  operational; a firewall change that kills the tunnel auto-reverts if HQ is
-  unreachable within the configured timeout.
+- **Reconnecting.** Jittered exponential backoff, so a site of hundreds of
+  devices powering up together does not stampede HQ.
+- **Degrade, don't block (R10).** Losing HQ leaves the device fully
+  operational.
 
 **Startup order:** istate → Faults, monitord, Hardware → Alarms, LogManager,
-Telemetry → networkd → OTA, Backup → tunnel and HQ session. The HQ session
+Telemetry → networkd → OTA, Backup → HQ session. The HQ session
 is last and is never a precondition for local operation (R10); observation
 daemons start early so boot-window anomalies are captured.
 
@@ -246,6 +248,7 @@ fast enough to run on every change:
 ```bash
 make build   # cmake --preset host-debug && cmake --build --preset host-debug
 make test    # ctest --preset host-debug --output-on-failure
+make test-hq ZION_HQ=../Zion-HQ   # the daemons against the real HQ gateway, in containers
 ```
 
 `make check-format` and `make format` run clang-format the same way (CI
@@ -271,7 +274,7 @@ IMAGE_INSTALL:append = " instrumentation"
 
 Units, sysusers, tmpfiles, udev rules and the default YAML set are installed
 from the repo (`system/`); the device boots into `instr-istate.service`,
-which orchestrates the spokes (observation daemons first, tunnel + HQ
+which orchestrates the spokes (observation daemons first, HQ
 session last, never a precondition for local operation).
 
 ## Operate
@@ -323,7 +326,7 @@ rotation, retention, level control and storage budget as every other source.
 
 ## Failure behaviour (contract, §11)
 
-Tunnel down → spool northbound, device fully operational, drain on
+HQ unreachable → spool northbound, device fully operational, drain on
 reconnect. Spool full → drop oldest telemetry first, never alarms/faults,
 report the drop. Spoke hang → istate liveness check detects and restarts.
 istate crash → spokes keep running, re-attach. /pst corrupt → redundant copy;

@@ -15,7 +15,7 @@
 // ============================================================================
 /**
  * @file daemons/istate/src/provisioning.cpp
- * @brief istate provisioning state machine implementation (REQ §6.2): virgin detection, entropy check, on-device WireGuard keygen, factory-signed enrollment, and key rotation.
+ * @brief Device identity on first boot and later (REQ §6.2).
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.

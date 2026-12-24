@@ -52,7 +52,7 @@ bool signature_verification_available()
 /// @brief Verify an Ed25519 signature over @p message.
 ///
 /// @p public_key is 32 raw bytes (the HQ/release signing key, provisioned in
-/// the image or at enrollment — never a device secret); @p signature is 64
+/// the image or at pairing — never a device secret); @p signature is 64
 /// raw bytes. Returns ok() only on a good signature: every other outcome —
 /// malformed key, wrong length, unavailable backend — is an error, never a
 /// pass.

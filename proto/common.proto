@@ -1,5 +1,5 @@
 // Zion Instrumentation — shared protocol types.
-// One wire format for services (R3): gRPC everywhere; UDS on-box, WG tunnel to HQ.
+// One wire format for services (R3): gRPC everywhere; UDS on-box, TLS to HQ (zionhq/agent.proto).
 syntax = "proto3";
 package instr.common;
 
@@ -98,27 +98,6 @@ message RelayedData {
   TimeStamp ts         = 4;
 }
 
-// ---- HQ session (istate.proto uses these) ----------------------------------
-message WgTunnel {
-  string hq_endpoint  = 1;  // host:port
-  string device_addr  = 2;  // device tunnel IP
-  string hq_addr      = 3;  // HQ tunnel IP
-  string peer_pubkey_b64 = 4;
-}
-
-message EnrollRequest {
-  string identity_json   = 1;  // factory identity summary
-  string pubkey_b64      = 2;  // device-generated WireGuard public key
-  string factory_sig_b64 = 3;  // HMAC(factory identity secret, pubkey)
-  uint64 nonce           = 4;
-}
-
-message EnrollReply {
-  bool   ok     = 1;
-  string reason = 2;
-  WgTunnel tunnel = 3;
-}
-
 // ---- Configuration delivery to a spoke (R4, §7, §9) -----------------------
 // istate is the sole reader/writer of /pst. A spoke never opens its own
 // config.yaml: it asks for its configuration on registration and is pushed a
@@ -146,22 +125,4 @@ message ConfigAck {
   uint64 revision = 2;
   bool   applied  = 3;
   string reason   = 4;  // schema/validation error when applied = false
-}
-
-// Signed configuration push (REQ §9): verified on device before apply.
-//
-// signature is Ed25519 over "<daemon>|<yaml>" under the key named by key_id.
-// The device holds only public keys, so opening one device does not yield
-// the ability to sign for the fleet — which is the property §9 is after and
-// the reason the hmac field below is legacy.
-//
-// hmac is the older shared-secret form, kept for devices enrolled before
-// signing keys were distributed. It is accepted only while no signing key is
-// provisioned, and its use is reported northbound.
-message SignedConfig {
-  string daemon    = 1;
-  string yaml      = 2;
-  string key_id    = 3;
-  bytes  hmac      = 4;  // legacy: HMAC-SHA256(enrollment secret, daemon||yaml)
-  bytes  signature = 5;  // Ed25519 over daemon||"|"||yaml (64 bytes)
 }

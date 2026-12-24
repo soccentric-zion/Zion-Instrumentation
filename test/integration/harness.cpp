@@ -92,7 +92,6 @@ struct Harness
         char tpl[] = "/tmp/instr-harness-XXXXXX";
         char* d = mkdtemp(tpl);
         run_dir = d;
-        plat.set_hq_reachable(true);
         IstateOptions opts;
         opts.pst_root = run_dir + "/pst";
         opts.run_dir = run_dir + "/run/instrumentation";

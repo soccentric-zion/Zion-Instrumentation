@@ -7,7 +7,6 @@ add_library(instr_common STATIC
   src/crypto.cpp
   src/filesystem.cpp
   src/atomic_file.cpp
-  src/spool.cpp
   src/config.cpp
   src/command_table.cpp
   src/tar.cpp

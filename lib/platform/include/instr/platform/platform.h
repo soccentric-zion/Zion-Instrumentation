@@ -306,10 +306,6 @@ class IPlatform
     /// @return Log lines, or an error.
     virtual Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) = 0;
 
-    /// @brief True when HQ is currently reachable.
-    /// @return True when HQ is currently reachable.
-    virtual bool hq_reachable() = 0;
-
     /// @brief Measured-boot attestation state (§10).
     /// @return Measured-boot attestation state (§10).
     virtual MeasuredBootState measured_boot() = 0;

@@ -28,7 +28,7 @@ Messages: `BackupEvent`, `RestorePreviewEntry`, `BackupSpokeFrame`, `BackupHubFr
 
 ## common.proto (package `instr.common`)
 
-Messages: `TimeStamp`, `RegistrationRequest`, `RegistrationReply`, `Command`, `Ack`, `Backpressure`, `LivenessPing`, `LivenessPong`, `RelayedData`, `WgTunnel`, `EnrollRequest`, `EnrollReply`, `ConfigDelivery`, `ConfigRequest`, `ConfigAck`, `SignedConfig`
+Messages: `TimeStamp`, `RegistrationRequest`, `RegistrationReply`, `Command`, `Ack`, `Backpressure`, `LivenessPing`, `LivenessPong`, `RelayedData`, `ConfigDelivery`, `ConfigRequest`, `ConfigAck`
 
 ## faults.proto (package `instr.faults`)
 
@@ -54,7 +54,7 @@ Messages: `HealthCheckResult`, `DeviceInfo`, `HardwareSpokeFrame`, `HardwareHubF
 
 ## istate.proto (package `instr.istate`)
 
-Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot`, `SetConfigRequest`, `SetConfigReply`, `ConfirmChangeRequest`, `PairHqRequest`, `PairHqReply`, `UnpairHqRequest`, `HqLinkRequest`, `HqLinkStatus`, `UpdateStatusRequest`, `UpdateSlot`, `UpdateStatus`, `UploadUpdateChunk`, `UploadUpdateReply`, `UpdateActionRequest`, `ListSpokesRequest`, `SpokeStatus`, `SpokeStatusList`, `SpokeControlRequest`, `ResetRequest`, `PowerRequest`, `EventFilter`, `TimelineEvent`, `TailSpec`, `HealthScoreRequest`, `HealthScoreReply`, `EnrollmentRequest`, `EnrollmentStatus`, `RotateKeyRequest`, `RelayRequest`, `BudgetStatus`, `BudgetsRequest`, `BudgetsReply`, `RaiseAlarmRequest`, `ClearAlarmRequest`, `AlarmAck`, `RegisterMetricRequest`, `MetricSample`, `ReportMetricsRequest`, `ReportMetricsReply`, `SetAppConfigRequest`, `EventsFrame`, `FaultsFrame`, `DeviceFrame`, `HqFrame`
+Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot`, `SetConfigRequest`, `SetConfigReply`, `ConfirmChangeRequest`, `PairHqRequest`, `PairHqReply`, `UnpairHqRequest`, `HqLinkRequest`, `HqLinkStatus`, `UpdateStatusRequest`, `UpdateSlot`, `UpdateStatus`, `UploadUpdateChunk`, `UploadUpdateReply`, `UpdateActionRequest`, `ListSpokesRequest`, `SpokeStatus`, `SpokeStatusList`, `SpokeControlRequest`, `ResetRequest`, `PowerRequest`, `EventFilter`, `TimelineEvent`, `TailSpec`, `HealthScoreRequest`, `HealthScoreReply`, `RelayRequest`, `BudgetStatus`, `BudgetsRequest`, `BudgetsReply`, `RaiseAlarmRequest`, `ClearAlarmRequest`, `AlarmAck`, `RegisterMetricRequest`, `MetricSample`, `ReportMetricsRequest`, `ReportMetricsReply`, `SetAppConfigRequest`
 
 ### service `ConfigurationApi`
 
@@ -69,8 +69,6 @@ Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot
 | `StreamEvents` | `EventFilter` | `TimelineEvent` | server-stream |
 | `StreamLogs` | `TailSpec` | `logmanager.TailLine` | server-stream |
 | `GetHealthScore` | `HealthScoreRequest` | `HealthScoreReply` | unary |
-| `GetEnrollmentStatus` | `EnrollmentRequest` | `EnrollmentStatus` | unary |
-| `RotateKey` | `RotateKeyRequest` | `common.Ack` | unary |
 | `RelayCommand` | `RelayRequest` | `common.Ack` | unary |
 | `Budgets` | `BudgetsRequest` | `BudgetsReply` | unary |
 | `ConfirmChange` | `ConfirmChangeRequest` | `common.Ack` | unary |
@@ -94,12 +92,6 @@ Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot
 | `ClearAlarm` | `ClearAlarmRequest` | `AlarmAck` | unary |
 | `RegisterMetric` | `RegisterMetricRequest` | `common.Ack` | unary |
 | `ReportMetrics` | `ReportMetricsRequest` | `ReportMetricsReply` | unary |
-
-### service `HqPeer`
-
-| RPC | request | response | streaming |
-|-----|---------|----------|-----------|
-| `Session` | `stream DeviceFrame` | `HqFrame` | client-stream |
 
 ## logmanager.proto (package `instr.logmanager`)
 

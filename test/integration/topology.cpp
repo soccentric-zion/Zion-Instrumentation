@@ -126,7 +126,6 @@ struct Topology
         opts.build_version = "topology-test";
         opts.liveness_hang_timeout_s = 60;
         fs.mkdirs("/pst");
-        plat.set_hq_reachable(true);
 
         core = std::make_unique<IstateCore>(opts, fs, plat, ts, log);
         core->set_default_provider([this] { return defaults(); });

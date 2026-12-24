@@ -61,10 +61,6 @@
         ]
       }
     },
-    "hq_endpoint": {
-      "type": "string",
-      "description": "host:port of the HQ peer over the tunnel."
-    },
     "liveness_hang_timeout_s": {
       "type": "number",
       "minimum": 1

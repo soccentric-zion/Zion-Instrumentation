@@ -40,13 +40,6 @@ using namespace instr::platform;
 
 namespace
 {
-/// @brief Create a unique per-test temporary directory.
-/// @param tag Distinct tag for the test.
-/// @return The unique directory path.
-static std::string tmp_dir(const char* tag)
-{
-    return std::string("/tmp/instr-fault-") + tag + "-" + std::to_string(::getpid());
-}
 struct FaultFixture
 {
     SimulatedFileSystem fs;
@@ -105,65 +98,6 @@ TEST(FaultPst, BothCopiesCorruptBootsUnprovisionedAndReports)
     // Boot itself must not fail: re-mount reports and continues.
     auto rep = f.core->pst().mount();
     EXPECT_TRUE(rep.ok);
-}
-
-// §11 "spool full": drop oldest telemetry first, never alarms or faults,
-// report the drop.
-/// @brief A full spool drops telemetry, keeps protected records and reports what it dropped.
-TEST(FaultSpool, FullDropsTelemetryKeepsFaultsReports)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = tmp_dir("spool");
-    cfg.max_bytes = 900;
-    DiskSpool sp(fs, cfg);
-    ASSERT_TRUE(sp.open().ok());
-    for (int i = 0; i < 4; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Fault, "fault-" + std::to_string(i), i).ok());
-    size_t faults_before = 0;
-    for (const auto& e : sp.peek(100))
-        if (e.priority == SpoolPriority::Fault) ++faults_before;
-    for (int i = 0; i < 40; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Telemetry, "t-" + std::to_string(i), 100 + i).ok());
-    size_t faults_after = 0;
-    for (const auto& e : sp.peek(100))
-        if (e.priority == SpoolPriority::Fault) ++faults_after;
-    EXPECT_EQ(faults_before, faults_after);
-    EXPECT_GT(sp.stats().dropped_telemetry, 0u);
-}
-
-// §11 "HQ unreachable": jittered backoff; device fully operational.
-/// @brief An unreachable HQ moves the session into backoff with jittered reconnect pacing.
-TEST(FaultHq, UnreachableTriggersBackoffState)
-{
-    FaultFixture f;
-    f.plat.set_hq_reachable(false);
-    HqSession s;
-    s.on_disconnected();
-    EXPECT_EQ(s.state(), HqSession::State::Backoff);
-    // Delays grow exponentially and stay inside the ±20% jitter envelope
-    // around 1+2+4+8+16. Asserting >= 31 exactly would fail whenever the
-    // jitter happens to land low — the jitter is the point of the mechanism.
-    double total = 0;
-    double prev = 0;
-    for (int i = 0; i < 5; ++i)
-    {
-        double d = s.next_delay_s();
-        EXPECT_GT(d, prev); // strictly growing even under jitter
-        prev = d;
-        total += d;
-    }
-    EXPECT_GE(total, 31.0 * 0.8);
-    EXPECT_LE(total, 31.0 * 1.2);
-    // Pinned jitter: the schedule is exactly 1+2+4+8+16 with no jitter applied.
-    HqSession fixed;
-    fixed.set_backoff_rng([] { return 0.5; }); // 0.5 → scale 1.0
-    double exact = 0;
-    for (int i = 0; i < 5; ++i) exact += fixed.next_delay_s();
-    EXPECT_DOUBLE_EQ(exact, 31.0);
-    // device keeps operating meanwhile
-    // Local operation unaffected: config still readable/writable.
-    ConfigDocument d;
-    d.set("interval", "3", Origin::Local);
-    EXPECT_TRUE(f.core->pst().save_config("monitord", d).ok());
 }
 
 // §11 "spoke crashes / hangs": istate reports degraded, requests restart.
@@ -365,34 +299,6 @@ TEST(FaultShutdown, UncleanMarkerReportedOnNextBoot)
     EXPECT_FALSE(reported());
     start_again();
     EXPECT_FALSE(clean());
-}
-
-// §11 "fleet-wide simultaneous boot": jittered drain + backpressure honoured.
-/// @brief Hundreds of devices reconnecting together stay jittered; no thundering herd.
-TEST(FaultFlood, JitteredDrainNotStampede)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = tmp_dir("spool");
-    NorthboundSpool spool(fs, cfg, nullptr);
-    ASSERT_TRUE(spool.open().ok());
-    for (int i = 0; i < 100; ++i) ASSERT_TRUE(spool.enqueue(SpoolPriority::Telemetry, "r-" + std::to_string(i), i).ok());
-    // HQ throttles: pause mid-drain; spool retains the rest for later.
-    int accepted = 0;
-    auto rep = spool.drain([&](const DiskSpool::Entry&) { return ++accepted <= 10; }, 200);
-    EXPECT_TRUE(rep.paused);
-    // The ten HQ acked are delivered and removed; the rest are retained for the
-    // next drain. Nothing is lost and nothing is re-sent.
-    EXPECT_EQ(rep.sent, 10u);
-    EXPECT_EQ(spool.size(), 90u);
-    // Jitter keeps the retry delay in bounds (no thundering herd).
-    instr::istate::HqSession s(1.0, 60.0);
-    s.on_disconnected();
-    for (int i = 0; i < 20; ++i)
-    {
-        double d = s.next_delay_s();
-        EXPECT_LE(d, 60.0 * 1.2); // capped with jitter margin
-    }
 }
 
 // Fault injection: storage write failure mid-config-save → loud error,

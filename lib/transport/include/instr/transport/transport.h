@@ -282,7 +282,7 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
     /// @brief One registration+stream session; returns true for a clean session end.
     bool try_session()
     {
-        auto creds = grpc::InsecureChannelCredentials(); // UDS; TLS terminates at the tunnel
+        auto creds = grpc::InsecureChannelCredentials(); // UDS only
         auto channel = grpc::CreateCustomChannel(opts_.target, creds, grpc::ChannelArguments());
         auto stub = StubOuter::NewStub(channel);
         registered_ = false;
@@ -633,10 +633,6 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     RegistrationFn on_register_; ///< Registration-reporting callback.
     std::function<void()> on_session_end_; ///< Session-end callback.
 };
-
-// ---- istate ↔ HQ session client (HqPeer) ----
-// Defined against istate.proto types by the istate daemon transport; shared
-// helpers live here.
 
 /// @brief UDS target helper: "unix:<path>".
 /// @param path Socket path.

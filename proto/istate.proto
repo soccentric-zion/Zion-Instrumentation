@@ -1,10 +1,8 @@
 // istate — the hub. Sole external face (R2): serves spokes and Configuration
-// over UDS, and acts as gRPC client of HQ over the WireGuard tunnel.
+// over UDS. Towards HQ it is a client of zionhq/agent.proto.
 syntax = "proto3";
 package instr.istate;
 import "common.proto";
-import "telemetry.proto";
-import "faults.proto";
 import "logmanager.proto";
 
 // ---- Configuration-facing API (served on configuration.sock) ---------------
@@ -198,16 +196,6 @@ message HealthScoreReply {
   map<string, double> factors = 2;
 }
 
-message EnrollmentRequest {}
-message EnrollmentStatus {
-  string state      = 1;  // virgin / seeding / keygen / enrolling / operational
-  string hostname   = 2;
-  string pubkey_b64 = 3;
-  bool   tunnel_up  = 4;
-  string hq_endpoint = 5;
-}
-
-message RotateKeyRequest { string actor = 1; }
 
 message RelayRequest {
   string daemon = 1;          // target spoke
@@ -236,8 +224,6 @@ service ConfigurationApi {
   rpc StreamEvents(EventFilter) returns (stream TimelineEvent);
   rpc StreamLogs(TailSpec) returns (stream logmanager.TailLine);
   rpc GetHealthScore(HealthScoreRequest) returns (HealthScoreReply);
-  rpc GetEnrollmentStatus(EnrollmentRequest) returns (EnrollmentStatus);
-  rpc RotateKey(RotateKeyRequest) returns (common.Ack);
   rpc RelayCommand(RelayRequest) returns (common.Ack);
   rpc Budgets(BudgetsRequest) returns (BudgetsReply);
   rpc ConfirmChange(ConfirmChangeRequest) returns (common.Ack);
@@ -324,37 +310,4 @@ service ApplicationApi {
   rpc ClearAlarm(ClearAlarmRequest) returns (AlarmAck);
   rpc RegisterMetric(RegisterMetricRequest) returns (common.Ack);
   rpc ReportMetrics(ReportMetricsRequest) returns (ReportMetricsReply);
-}
-
-// ---- HQ-facing session (HQ implements this; istate dials over the tunnel) --
-message EventsFrame { repeated TimelineEvent events = 1; }
-message FaultsFrame { repeated faults.FaultEvent faults = 1; }
-
-message DeviceFrame {
-  oneof body {
-    common.RegistrationRequest registration = 1;
-    common.EnrollRequest enroll             = 2;
-    telemetry.TelemetryBatch telemetry      = 3;
-    EventsFrame events                         = 4;
-    FaultsFrame faults                         = 5;
-    logmanager.BundleHandle log_ref         = 6;
-    string canary_json                      = 7;  // fault rate, health score, version
-    common.LivenessPong pong                = 8;
-  }
-}
-
-message HqFrame {
-  oneof body {
-    common.Ack ack                    = 1;
-    common.Backpressure backpressure  = 2;
-    common.SignedConfig config_push   = 3;
-    common.Command ota_command        = 4;  // apply-artifact / confirm / rollback
-    common.Command command            = 5;  // generic relay to a spoke
-    common.EnrollReply enroll_reply   = 6;
-    common.WgTunnel tunnel_config     = 7;
-  }
-}
-
-service HqPeer {
-  rpc Session(stream DeviceFrame) returns (stream HqFrame);
 }

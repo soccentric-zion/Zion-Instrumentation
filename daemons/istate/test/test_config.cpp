@@ -111,7 +111,7 @@ TEST(AuditLog, RecordsWhoChangedWhatWhenFromWhere)
     ManualTimeSource ts;
     AuditLog audit(f.fs, "/pst/state/audit.log", 100);
     audit.append("alice", "configuration-ui", "config_set", "{\"daemon\":\"networkd\"}", ts);
-    audit.append("hq", "hq-tunnel", "update", "{\"to\":\"2.0.0\"}", ts);
+    audit.append("hq", "hq", "update", "{\"to\":\"2.0.0\"}", ts);
     EXPECT_TRUE(audit.persist().ok());
     AuditLog loaded(f.fs, "/pst/state/audit.log", 100);
     ASSERT_TRUE(loaded.load().ok());

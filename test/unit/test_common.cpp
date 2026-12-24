@@ -39,7 +39,6 @@
 #include "instr/common/daemon_skeleton.h"
 #include "instr/common/log.h"
 #include "instr/common/rate_limiter.h"
-#include "instr/common/spool.h"
 #include "instr/common/tar.h"
 #include "instr/common/timestamps.h"
 #include "instr/common/frames.h"
@@ -295,88 +294,6 @@ TEST(AlarmCodec, AllFieldsRoundTrip)
 TEST(AlarmCodec, ZeroReserved)
 {
     EXPECT_FALSE(decode_alarm_id(0).ok());
-}
-
-// ---------------- spool drop policy (§11) ----------------
-
-/// @brief Drop policy: oldest telemetry first; alarms and faults are never dropped.
-TEST(DiskSpool, DropOldestTelemetryFirstNeverProtected)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = "/pst/state/spool";
-    cfg.max_bytes = 1200;
-    cfg.segment_bytes = 900;
-    DiskSpool sp(fs, cfg);
-    ASSERT_TRUE(sp.open().ok());
-    // 10 protected (alarm) records fill 1000 bytes; telemetry then forces
-    // drops of telemetry only.
-    for (int i = 0; i < 10; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Alarm, "alarm-" + std::to_string(i), 100 + i).ok());
-    uint64_t alarms_before = 0;
-    for (const auto& e : sp.peek(100))
-        if (e.priority == SpoolPriority::Alarm) ++alarms_before;
-    for (int i = 0; i < 50; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Telemetry, "t-" + std::to_string(i), 1000 + i).ok());
-    // No alarm may have been dropped.
-    uint64_t alarms_after = 0;
-    for (const auto& e : sp.peek(200))
-        if (e.priority == SpoolPriority::Alarm) ++alarms_after;
-    EXPECT_EQ(alarms_before, alarms_after);
-    EXPECT_GT(sp.stats().dropped_telemetry, 0);
-}
-
-/// @brief When only protected records fit, the append is refused with BudgetExceeded.
-TEST(DiskSpool, ProtectedRefusedLoudlyWhenNothingDroppable)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = "/pst/state/spool";
-    cfg.max_bytes = 150;
-    cfg.segment_bytes = 300;
-    DiskSpool sp(fs, cfg);
-    ASSERT_TRUE(sp.open().ok());
-    for (int i = 0; i < 5; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Fault, "f-" + std::to_string(i), i).ok());
-    auto r = sp.append(SpoolPriority::Fault, "another", 99); // returns Error
-    EXPECT_FALSE(r.ok());
-    EXPECT_EQ(r.code, Errc::BudgetExceeded);
-    EXPECT_EQ(sp.stats().refused_protected, 1);
-}
-
-/// @brief The spool index is rebuilt from segment files; records survive restart.
-TEST(DiskSpool, PersistsAcrossReopen)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = "/pst/state/spool";
-    {
-        DiskSpool sp(fs, cfg);
-        ASSERT_TRUE(sp.open().ok());
-        ASSERT_TRUE(sp.append(SpoolPriority::Event, "hello", 42).ok());
-    }
-    DiskSpool sp2(fs, cfg);
-    ASSERT_TRUE(sp2.open().ok());
-    ASSERT_EQ(sp2.size(), 1u);
-    auto e = sp2.peek(10);
-    ASSERT_EQ(e.size(), 1u);
-    EXPECT_EQ(e[0].payload, "hello");
-}
-
-/// @brief peek/pop_front consume strictly in arrival order.
-TEST(DiskSpool, DrainConsumesInOrder)
-{
-    SimulatedFileSystem fs;
-    SpoolConfig cfg;
-    cfg.dir = "/pst/state/spool";
-    DiskSpool sp(fs, cfg);
-    ASSERT_TRUE(sp.open().ok());
-    for (int i = 0; i < 5; ++i) ASSERT_TRUE(sp.append(SpoolPriority::Telemetry, "rec-" + std::to_string(i), i).ok());
-    auto first = sp.peek(2);
-    ASSERT_EQ(first.size(), 2u);
-    EXPECT_EQ(first[0].payload, "rec-0");
-    EXPECT_EQ(first[1].payload, "rec-1");
-    ASSERT_TRUE(sp.pop_front(2).ok());
-    auto next = sp.peek(5);
-    ASSERT_EQ(next.size(), 3u);
-    EXPECT_EQ(next[0].payload, "rec-2");
 }
 
 // ---------------- rate limiter (§4) ----------------

@@ -80,10 +80,6 @@ class SimulatedPlatform : public IPlatform
     {
         time_locked_ = v;
     }
-    void set_hq_reachable(bool v)
-    {
-        hq_reachable_ = v;
-    }
     void set_mem(const MemInfo& m)
     {
         mem_ = m;
@@ -328,9 +324,6 @@ class SimulatedPlatform : public IPlatform
 /// @param max_lines Maximum lines returned.
 /// @return Log lines, or an error.
     Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) override;
-/// @brief True when HQ is currently reachable.
-    /// @return True when HQ is currently reachable.
-    bool hq_reachable() override;
 /// @brief Measured-boot attestation state (§10).
     /// @return Measured-boot attestation state (§10).
     MeasuredBootState measured_boot() override;
@@ -424,7 +417,6 @@ class SimulatedPlatform : public IPlatform
     uint32_t boot_count_ = 1; ///< Scripted boot count.
     bool clean_shutdown_ = true; ///< Scripted last-shutdown state.
     bool time_locked_ = false; ///< Scripted time-lock state.
-    bool hq_reachable_ = false; ///< Scripted HQ reachability.
     bool fail_gpio_ = false, fail_usb_ = false; ///< Fault-injection flags.
     bool fail_can_ = false, fail_display_ = false, fail_unit_start_ = false; ///< Fault-injection flags.
     std::map<std::string, bool> leds_; ///< LED states.
