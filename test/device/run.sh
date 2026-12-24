@@ -58,7 +58,8 @@ refuse "a spoke may not read another's state" as instr-alarms ls /pst/state/ota
 S="systemctl --no-ask-password --no-block"
 check "polkit: istate may restart a spoke" as instr-istate $S restart instr-telemetry.service
 refuse "polkit: istate may not touch dbus.service" as instr-istate $S restart dbus.service
-refuse "polkit: istate may not reboot" as instr-istate $S start reboot.target
+refuse "polkit: istate may not power off" as instr-istate $S start poweroff.target
+refuse "polkit: networkd may not reboot" as instr-networkd $S start reboot.target
 refuse "polkit: a spoke may not restart another" as instr-alarms $S restart instr-telemetry.service
 refuse "polkit: networkd may not restart istate" as instr-networkd $S restart instr-istate.service
 
@@ -82,6 +83,11 @@ check "factory reset clears pairing, accounts, backups and state" in_c sh -c 'te
 check "factory reset keeps the identity and the directories' owners" in_c sh -c 'test -s /pst/machine-id && test "$(stat -c %U /pst/webconfig /pst/backup /pst/state/ota | xargs)" = "webconfig instr-backup instr-ota"'
 for d in istate $SPOKES; do in_c systemctl start "instr-$d.service"; done
 check "all ready after a factory reset" wait_for 60 all_ready
+
+# Last: this ends the container's systemd.
+if [ "$fails" = 0 ]; then
+    check "polkit: istate may reboot" as instr-istate $S start reboot.target
+fi
 
 if [ "$fails" -gt 0 ]; then
     in_c systemctl --no-pager list-units --all 'instr-*' || true
