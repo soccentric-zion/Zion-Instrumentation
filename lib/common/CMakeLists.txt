@@ -12,6 +12,7 @@ add_library(instr_common STATIC
   src/command_table.cpp
   src/tar.cpp
   src/daemon_skeleton.cpp
+  src/process.cpp
   src/signature.cpp
 )
 target_include_directories(instr_common PUBLIC include)

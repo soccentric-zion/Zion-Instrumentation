@@ -168,22 +168,6 @@ std::vector<PowerSource> SimulatedPlatform::power_sources()
     std::lock_guard<std::mutex> lk(mu_);
     return power_;
 }
-/// @brief Configure the hardware watchdog timeout (0 disarms where supported).
-/// @param seconds Watchdog timeout in seconds.
-Error SimulatedPlatform::watchdog_set_timeout_s(int seconds)
-{
-    (void)seconds;
-    if (fail_watchdog_) return Error::make(Errc::Io, "simulated watchdog open failure", "watchdog");
-    watchdog_running_ = true;
-    return Error::none();
-}
-/// @brief Pet the hardware watchdog.
-Error SimulatedPlatform::watchdog_pet()
-{
-    if (fail_watchdog_) return Error::make(Errc::Io, "simulated watchdog pet failure", "watchdog");
-    ++watchdog_pets_;
-    return Error::none();
-}
 /// @brief True when a time source is currently disciplined.
 bool SimulatedPlatform::time_locked()
 {

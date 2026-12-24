@@ -140,11 +140,10 @@ TEST(SystemFiles, CapabilitiesAreGrantedOnlyWhereRequired)
 {
     // §10: "capabilities granted only where genuinely required".
     EXPECT_NE(unit("networkd").find("CAP_NET_ADMIN"), std::string::npos);
-    EXPECT_NE(unit("ota").find("CAP_SYS_BOOT"), std::string::npos);
-    // Observation-only daemons get nothing at all.
-    for (const char* d : {"monitord", "faults", "alarms", "telemetry", "logmanager", "backup"})
+    // The others get nothing at all; ota only talks to Zion-OTA-Agent.
+    for (const char* d : {"monitord", "hardware", "faults", "alarms", "telemetry", "logmanager", "ota", "backup"})
     {
-        EXPECT_NE(unit(d).find("CapabilityBoundingSet="), std::string::npos) << d;
+        EXPECT_NE(unit(d).find("\nCapabilityBoundingSet=\n"), std::string::npos) << d;
         EXPECT_EQ(unit(d).find("AmbientCapabilities=CAP_"), std::string::npos) << d << " is granted a capability it should not need";
     }
 }
@@ -217,7 +216,35 @@ TEST(SystemFiles, UdevGrantsHardwareTheDevicesItDrives)
     // §13: udev rules where device access requires them (R7: the Hardware
     // daemon is the only hardware writer, so it is the only one named).
     const std::string u = slurp(std::string(REPO_ROOT) + "/system/udev/70-instrumentation.rules");
-    for (const char* sub : {"leds", "can", "usb"}) EXPECT_NE(u.find(sub), std::string::npos) << "no udev rule covering " << sub;
-    EXPECT_NE(u.find("watchdog"), std::string::npos);
-    EXPECT_NE(u.find("instr-istate"), std::string::npos) << "the watchdog belongs to istate (§7.1)";
+    for (const char* sub : {"gpio", "leds", "usb"}) EXPECT_NE(u.find("SUBSYSTEM==\"" + std::string(sub) + "\""), std::string::npos) << "no udev rule covering " << sub;
+    // systemd alone holds /dev/watchdog; nobody else gets access to it.
+    EXPECT_EQ(u.find("KERNEL==\"watchdog"), std::string::npos);
+}
+
+/// @brief A slow hub can never leave a spoke permanently failed.
+TEST(SystemFiles, SpokesNeverHitAStartLimit)
+{
+    for (const char* d : kDaemons)
+    {
+        const std::string u = unit(d);
+        EXPECT_NE(u.find("\nRestart=always\n"), std::string::npos) << d;
+        EXPECT_NE(u.find("\nRequiresMountsFor=/pst\n"), std::string::npos) << d;
+        if (std::string(d) == "istate") continue;
+        EXPECT_NE(u.find("\nStartLimitIntervalSec=0\n"), std::string::npos) << d;
+    }
+}
+
+/// @brief The shipped units apply changes; nothing else turns that on.
+TEST(SystemFiles, DeviceMutationIsOnInTheShippedUnits)
+{
+    EXPECT_NE(unit("istate").find("\nEnvironment=INSTR_UNIT_CONTROL=1\n"), std::string::npos);
+    EXPECT_NE(unit("networkd").find("\nEnvironment=INSTR_APPLY_NETWORK=1\n"), std::string::npos);
+}
+
+/// @brief istate has a service watchdog, and failure to recover ends in a reboot.
+TEST(SystemFiles, IstateHasAServiceWatchdog)
+{
+    const std::string u = unit("istate");
+    EXPECT_NE(u.find("\nWatchdogSec="), std::string::npos);
+    EXPECT_NE(u.find("\nStartLimitAction=reboot\n"), std::string::npos);
 }

@@ -163,9 +163,8 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     Error se = northbound_spool_.open();
     if (!se.ok()) log_.error("istate", "northbound spool failed: " + se.str());
 
-    // 7. Watchdog: pet while all must-live daemons are live.
-    orchestrator_.set_watchdog_required({"faults", "monitord", "hardware", "networkd"});
-    (void)plat_.watchdog_set_timeout_s(60);
+    // 7. The daemons istate's watchdog keep-alive depends on (see main.cpp).
+    orchestrator_.set_required({"faults", "monitord", "hardware", "networkd"});
 
     // Alarms observed during boot are raised now that the relay exists. They
     // are queued rather than dropped: the Alarms daemon starts after istate,
@@ -187,8 +186,9 @@ void IstateCore::shutdown()
     ops_.begin_stop();
     closing_ = true;
     ops_.stop();
+    // The spokes keep running and re-attach to the next istate; stopping units
+    // is systemd's business (§7.1).
     write_clean_shutdown_marker();
-    orchestrator_.stop_all();
 }
 
 /// @brief Re-stamp spooled data when a time source acquires lock.

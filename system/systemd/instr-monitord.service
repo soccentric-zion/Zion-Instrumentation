@@ -1,29 +1,50 @@
 [Unit]
-Description=Arches Instrumentation monitord
+Description=Zion Instrumentation monitord
 Documentation=file:///usr/share/doc/instrumentation/interface.md
+# /pst is its own partition. ReadWritePaths= below it makes a missing path a
+# start failure, so the mount is an explicit requirement.
+RequiresMountsFor=/pst
 After=instr-istate.service
 Wants=instr-istate.service
-# istate owns orchestration; systemd owns restart policy and sandboxing (§7.1).
+# A daemon waits for a slow or restarting hub by itself and must never end up
+# permanently failed because of one, so there is no start limit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/instr-monitord
-Restart=on-failure
+Restart=always
 RestartSec=2s
-ReadWritePaths=/run/instrumentation
+RestartSteps=4
+RestartMaxDelaySec=30s
+TimeoutStartSec=3min
+TimeoutStopSec=15s
 User=instr-monitord
 Group=instr
+# Observation only: reads /proc and /sys, and measures every file system.
+ReadWritePaths=/pst/state/monitord /run/instrumentation
+CapabilityBoundingSet=
+UMask=0077
 ProtectSystem=strict
+ProtectHome=read-only
 PrivateTmp=yes
+PrivateDevices=yes
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 SystemCallArchitectures=native
-ProtectHome=yes
-CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 LimitNOFILE=2048
 
 [Install]

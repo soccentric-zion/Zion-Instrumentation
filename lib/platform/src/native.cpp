@@ -24,6 +24,7 @@
 #include "instr/platform/native.h"
 
 #include "instr/common/json.h"
+#include "instr/common/process.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -54,18 +55,10 @@ NativePlatform::NativePlatform(std::string sysroot) : sysroot_(std::move(sysroot
 {
 }
 
-/// @brief Close the watchdog and kmsg descriptors.
+/// @brief Close the kmsg descriptor.
 NativePlatform::~NativePlatform()
 {
     if (kmsg_follow_fd_ >= 0) ::close(kmsg_follow_fd_);
-    if (watchdog_fd_ >= 0)
-    {
-        // Magic close: tell the kernel this was a deliberate stop, so a clean
-        // shutdown of istate does not trip the watchdog into a reboot.
-        ssize_t n = ::write(watchdog_fd_, "V", 1);
-        (void)n;
-        ::close(watchdog_fd_);
-    }
 }
 
 /// @brief Read a file under the sysroot.
@@ -78,6 +71,16 @@ Result<std::string> NativePlatform::read_file(const std::string& path)
     std::ostringstream ss;
     ss << f.rdbuf();
     return Result<std::string>::good(ss.str());
+}
+
+/// @brief True when a path exists under the sysroot.
+///
+/// For device nodes and sockets: reading one may block for ever.
+/// @param path Path to test.
+bool NativePlatform::path_exists(const std::string& path) const
+{
+    struct stat st;
+    return ::stat((sysroot_ + path).c_str(), &st) == 0;
 }
 
 /// @brief List a directory under the sysroot.
@@ -405,45 +408,6 @@ std::vector<PowerSource> NativePlatform::power_sources()
     return out;
 }
 
-/// @brief Configure the hardware watchdog timeout (0 disarms where supported).
-/// @param seconds Watchdog timeout in seconds (0 disarms where supported).
-Error NativePlatform::watchdog_set_timeout_s(int seconds)
-{
-    int fd = ::open((sysroot_ + "/dev/watchdog").c_str(), O_WRONLY);
-    if (fd < 0) return Error::make(Errc::Io, "cannot open /dev/watchdog", "watchdog");
-    if (::ioctl(fd, 0x5706 /*WDIOC_SETTIMEOUT unsupported fallback*/, 0) == -1)
-    {
-        // Write timeout as text where the driver supports it; ignore failure of
-        // the ioctl above and rely on the timeout= module parameter convention.
-    }
-    std::string t = std::to_string(seconds) + "\n";
-    // A (void) cast does not silence warn_unused_result; check it properly.
-    // A failed timeout write is not fatal — the watchdog keeps its default —
-    // but it is worth not pretending we set it.
-    if (::write(fd, t.data(), t.size()) < 0)
-    {
-        ::close(fd);
-        return Error::make(Errc::Io, "cannot set watchdog timeout", "watchdog");
-    }
-    ::close(fd);
-    watchdog_opened_ = true;
-    return Error::none();
-}
-
-/// @brief Pet the hardware watchdog.
-Error NativePlatform::watchdog_pet()
-{
-    // Keep a persistent fd open for petting.
-    if (watchdog_fd_ < 0)
-    {
-        watchdog_fd_ = ::open((sysroot_ + "/dev/watchdog").c_str(), O_WRONLY);
-        if (watchdog_fd_ < 0) return Error::make(Errc::Io, "cannot open /dev/watchdog", "watchdog");
-        watchdog_opened_ = true;
-    }
-    if (::write(watchdog_fd_, "1", 1) < 0) return Error::make(Errc::Io, "watchdog write failed", "watchdog");
-    return Error::none();
-}
-
 /// @brief True when a time source is currently disciplined.
 bool NativePlatform::time_locked()
 {
@@ -674,40 +638,54 @@ Result<std::string> NativePlatform::display_probe()
     return Result<std::string>::good("ok " + s);
 }
 
+/// @brief True when this process may start, stop and restart units.
+///
+/// The shipped units set INSTR_UNIT_CONTROL=1; polkit then decides which units
+/// and verbs (60-instrumentation.rules). Unset on build hosts and in tests.
+bool NativePlatform::unit_control_enabled() const
+{
+    const char* v = ::getenv("INSTR_UNIT_CONTROL");
+    return (v && std::string(v) == "1") || apply_enabled();
+}
+
+/// @brief Ask systemd to act on a unit.
+///
+/// The job is queued, not waited for: istate starts the spokes before it is
+/// ready itself, and they are ordered after it, so waiting would deadlock.
+/// @param verb systemctl verb.
+/// @param unit Unit name.
+/// @return ok() once systemd accepted the job.
+Error NativePlatform::unit_job(const std::string& verb, const std::string& unit)
+{
+    if (!unit_control_enabled()) return Error::make(Errc::Unavailable, "unit control is off on this host (INSTR_UNIT_CONTROL!=1)", unit);
+    const int rc = run_process({"systemctl", "--no-block", "--no-ask-password", verb, "--", unit});
+    return rc == 0 ? Error::none() : Error::make(Errc::Unavailable, "systemctl " + verb + " refused", unit);
+}
+
 /// @brief Start a systemd unit (istate requests, REQ §7.1).
 /// @param unit systemd unit to start.
 Error NativePlatform::unit_start(const std::string& unit)
 {
-    if (!apply_enabled()) return Error::make(Errc::Unavailable, "systemd mutation disabled on host (INSTR_APPLY_NETWORK!=1)", unit);
-    int rc = std::system(("systemctl start " + unit + " 2>/dev/null").c_str());
-    return rc == 0 ? Error::none() : Error::make(Errc::Unavailable, "systemctl start failed", unit);
+    return unit_job("start", unit);
 }
 /// @brief Stop a systemd unit.
 /// @param unit systemd unit to stop.
 Error NativePlatform::unit_stop(const std::string& unit)
 {
-    if (!apply_enabled()) return Error::make(Errc::Unavailable, "systemd mutation disabled on host", unit);
-    int rc = std::system(("systemctl stop " + unit + " 2>/dev/null").c_str());
-    return rc == 0 ? Error::none() : Error::make(Errc::Unavailable, "systemctl stop failed", unit);
+    return unit_job("stop", unit);
 }
 /// @brief Restart a systemd unit.
 /// @param unit systemd unit to restart.
 Error NativePlatform::unit_restart(const std::string& unit)
 {
-    if (!apply_enabled()) return Error::make(Errc::Unavailable, "systemd mutation disabled on host", unit);
-    int rc = std::system(("systemctl restart " + unit + " 2>/dev/null").c_str());
-    return rc == 0 ? Error::none() : Error::make(Errc::Unavailable, "systemctl restart failed", unit);
+    return unit_job("restart", unit);
 }
 /// @brief Query whether a unit is active.
 /// @param unit systemd unit to query.
 /// @return True when active, or an error.
 Result<bool> NativePlatform::unit_active(const std::string& unit)
 {
-    if (apply_enabled())
-    {
-        int rc = std::system(("systemctl is-active --quiet " + unit + " 2>/dev/null").c_str());
-        return Result<bool>::good(rc == 0);
-    }
+    if (unit_control_enabled()) return Result<bool>::good(run_process({"systemctl", "is-active", "--quiet", "--", unit}) == 0);
     // Without systemd: treat presence of a pid file as active.
     std::string unit_name = unit;
     size_t pos = unit_name.find(".service");
@@ -798,20 +776,18 @@ void NativePlatform::read_kmsg_into(int fd, std::vector<std::string>* out, int m
 Result<std::vector<std::string>> NativePlatform::journal_lines(const std::string& unit, size_t max_lines)
 {
     // Reading the journal is an observation, not a mutation: it must work on a
-    // real device regardless of INSTR_APPLY_NETWORK, or LogManager collects
+    // real device regardless of the mutation switches, or LogManager collects
     // nothing (§7.7). journalctl simply yields nothing where it is absent.
-    std::string cmd = "journalctl -u " + unit + " -n " + std::to_string(max_lines) + " --no-pager -o short 2>/dev/null";
-    FILE* p = ::popen(cmd.c_str(), "r");
-    if (!p) return Result<std::vector<std::string>>::good({});
+    std::vector<std::string> argv = {"journalctl", "-n", std::to_string(max_lines), "--no-pager", "-o", "short"};
+    // "kernel" is the kernel's own messages, not a unit.
+    if (unit == "kernel") { argv.push_back("-k"); }
+    else { argv.push_back("--unit=" + unit); }
+    std::string text;
+    if (run_process(argv, &text) != 0) return Result<std::vector<std::string>>::good({});
     std::vector<std::string> out;
-    char buf[4096];
-    while (std::fgets(buf, sizeof(buf), p))
-    {
-        std::string line(buf);
-        while (!line.empty() && line.back() == '\n') line.pop_back();
-        out.push_back(line);
-    }
-    ::pclose(p);
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) out.push_back(line);
     return Result<std::vector<std::string>>::good(std::move(out));
 }
 
@@ -1162,7 +1138,7 @@ std::vector<TimeSourceInfo> NativePlatform::time_sources()
     // GNSS: present when gpsd has a device, locked when it reports a fix.
     TimeSourceInfo gnss;
     gnss.kind = "gnss";
-    gnss.present = read_file("/dev/gps0").ok() || read_file("/run/gpsd.sock").ok() || !list_dir("/sys/class/gnss").empty();
+    gnss.present = path_exists("/dev/gps0") || path_exists("/run/gpsd.sock") || !list_dir("/sys/class/gnss").empty();
     if (gnss.present)
     {
         auto fix = read_file("/run/instrumentation/gnss-fix");
@@ -1193,7 +1169,7 @@ std::vector<TimeSourceInfo> NativePlatform::time_sources()
 
     TimeSourceInfo rtc;
     rtc.kind = "rtc";
-    rtc.present = read_file("/dev/rtc0").ok() || !list_dir("/sys/class/rtc").empty();
+    rtc.present = path_exists("/dev/rtc0") || !list_dir("/sys/class/rtc").empty();
     rtc.locked = rtc.present;
     rtc.quality = rtc.present ? 0.2 : 0.0;
     out.push_back(rtc);

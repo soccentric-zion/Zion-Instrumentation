@@ -207,14 +207,6 @@ class IPlatform
     /// @return Power source readings.
     virtual std::vector<PowerSource> power_sources() = 0;
 
-    /// @brief Configure the hardware watchdog timeout (0 disarms where supported).
-    /// @param seconds Watchdog timeout in seconds (0 disarms where supported).
-    /// @return ok(), or the device error.
-    virtual Error watchdog_set_timeout_s(int seconds) = 0;
-    /// @brief Pet the hardware watchdog.
-    /// @return ok(), or the device error.
-    virtual Error watchdog_pet() = 0;
-
     /// @brief True when a time source is currently disciplined.
     /// @return True when a source is disciplined.
     virtual bool time_locked() = 0;

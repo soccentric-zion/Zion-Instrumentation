@@ -123,12 +123,6 @@ class SimulatedPlatform : public IPlatform
         clean_shutdown_ = v;
     }
 
-    /// @brief Fault injection (REQ §12): watchdog failures.
-    /// @param v True to fail watchdog operations.
-    void fail_watchdog(bool v)
-    {
-        fail_watchdog_ = v;
-    }
     /// @brief Fault injection: GPIO failures.
     /// @param v True to fail GPIO operations.
     void fail_gpio(bool v)
@@ -174,16 +168,6 @@ class SimulatedPlatform : public IPlatform
     const std::vector<std::string>& applied_plans() const
     {
         return applied_plans_;
-    }
-    /// @brief Watchdog pets counted so far.
-    uint64_t watchdog_pets() const
-    {
-        return watchdog_pets_;
-    }
-    /// @brief True between watchdog_set_timeout_s() and disarm.
-    bool watchdog_running() const
-    {
-        return watchdog_running_;
     }
     /// @brief Current LED states.
     /// @return Current LED states.
@@ -267,13 +251,6 @@ class SimulatedPlatform : public IPlatform
 /// @brief Power source readings.
 /// @return Power source readings.
     std::vector<PowerSource> power_sources() override;
-/// @brief Configure the hardware watchdog timeout (0 disarms where supported).
-/// @param seconds Watchdog timeout in seconds (0 disarms where supported).
-    /// @return ok(), or the device error.
-    Error watchdog_set_timeout_s(int seconds) override;
-/// @brief Pet the hardware watchdog.
-    /// @return ok(), or the device error.
-    Error watchdog_pet() override;
 /// @brief True when a time source is currently disciplined.
     /// @return True when a source is disciplined.
     bool time_locked() override;
@@ -459,10 +436,8 @@ class SimulatedPlatform : public IPlatform
     bool clean_shutdown_ = true; ///< Scripted last-shutdown state.
     bool time_locked_ = false; ///< Scripted time-lock state.
     bool hq_reachable_ = false; ///< Scripted HQ reachability.
-    bool fail_watchdog_ = false, fail_gpio_ = false, fail_usb_ = false; ///< Fault-injection flags.
+    bool fail_gpio_ = false, fail_usb_ = false; ///< Fault-injection flags.
     bool fail_can_ = false, fail_display_ = false, fail_unit_start_ = false; ///< Fault-injection flags.
-    bool watchdog_running_ = false; ///< Simulated watchdog armed state.
-    uint64_t watchdog_pets_ = 0; ///< Pets counted.
     std::map<std::string, bool> leds_; ///< LED states.
     std::map<int, bool> gpios_; ///< GPIO states.
     std::map<std::string, bool> units_; ///< Unit states.

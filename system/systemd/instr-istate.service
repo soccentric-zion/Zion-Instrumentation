@@ -1,41 +1,62 @@
 [Unit]
-Description=Arches Instrumentation istate (hub)
+Description=Zion Instrumentation istate (hub)
 Documentation=file:///usr/share/doc/instrumentation/interface.md
-# /pst is a separate partition (p4, label "pst"), mounted by pst.mount from
-# meta-arches. This unit's ReadWritePaths live under it and ProtectSystem=strict
-# makes a missing path a start failure, so the ordering must be explicit rather
-# than incidental. See Task.md D-04.
+# /pst is its own partition. ReadWritePaths= below it makes a missing path a
+# start failure, so the mount is an explicit requirement.
 RequiresMountsFor=/pst
-After=network.target local-fs.target
+After=network.target
+# istate pets its service watchdog only while every required daemon is alive
+# (see WatchdogSec=). When restarting it 20 times in two hours has not helped,
+# reboot: the last resort, and the way back from a bad update.
+StartLimitIntervalSec=2h
+StartLimitBurst=20
+StartLimitAction=reboot
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/instr-istate
-Restart=on-failure
+# On a device istate starts, stops and restarts units through polkit
+# (60-instrumentation.rules); tests and build hosts leave this unset.
+Environment=INSTR_UNIT_CONTROL=1
+Restart=always
 RestartSec=2s
-ReadWritePaths=/pst /run/instrumentation
-StateDirectory=instrumentation
+RestartSteps=5
+RestartMaxDelaySec=60s
+TimeoutStartSec=3min
+TimeoutStopSec=15s
+# systemd owns /dev/watchdog (RuntimeWatchdogSec=, set by the image). This is
+# the software half: no keep-alive for five minutes restarts istate.
+WatchdogSec=5min
+WatchdogSignal=SIGTERM
 User=instr-istate
 Group=instr
+ReadWritePaths=/pst/system /pst/factory /pst/state/istate /run/instrumentation
+# CAP_CHOWN: istate hands each spoke's registration socket to that spoke's own
+# user, which is how the call graph is enforced (§3.1, §10). Nothing beyond it:
+# units are controlled through systemd, not by privileged operations (§7.1).
+AmbientCapabilities=CAP_CHOWN
+CapabilityBoundingSet=CAP_CHOWN
+UMask=0077
 ProtectSystem=strict
-PrivateTmp=yes
-NoNewPrivileges=yes
 ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 SystemCallArchitectures=native
-# CAP_CHOWN: istate hands each spoke's registration socket to that spoke's
-# own user, which is how the call graph is enforced (§3.1, §10). Without it
-# every socket stays root-owned and any member of the instr group can call
-# any hub service. No administrative capability is granted beyond it: istate
-# requests unit start/stop through systemd rather than performing privileged
-# operations itself (§7.1).
-AmbientCapabilities=CAP_CHOWN
-CapabilityBoundingSet=CAP_CHOWN
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 LimitNOFILE=4096
 
 [Install]

@@ -47,18 +47,6 @@ TEST(SimulatedPlatform, FactoryIdentityAndEntropy)
     EXPECT_FALSE(plat.entropy_available());
 }
 
-/// @brief Watchdog arming and pets are observable for watchdog-policy tests.
-TEST(SimulatedPlatform, WatchdogPetCounts)
-{
-    SimulatedPlatform plat;
-    EXPECT_TRUE(plat.watchdog_set_timeout_s(30).ok());
-    EXPECT_TRUE(plat.watchdog_pet().ok());
-    EXPECT_TRUE(plat.watchdog_pet().ok());
-    EXPECT_EQ(plat.watchdog_pets(), 2u);
-    plat.fail_watchdog(true);
-    EXPECT_FALSE(plat.watchdog_pet().ok());
-}
-
 /// @brief GPIO/LED/USB/display/CAN controls record observable state.
 TEST(SimulatedPlatform, HardwareControlObservation)
 {
@@ -357,4 +345,40 @@ TEST(FirewallScoping, EmptyNatPlanRendersNothing)
     auto plan = json_parse(R"([])");
     ASSERT_TRUE(plan.ok());
     EXPECT_TRUE(platform::render_nat_ruleset(*plan).empty());
+}
+
+/// @brief Unit control is off unless the shipped unit file turns it on.
+TEST(NativeUnits, ControlIsOffByDefault)
+{
+    ::unsetenv("INSTR_UNIT_CONTROL");
+    ::unsetenv("INSTR_APPLY_NETWORK");
+    NativePlatform plat("");
+    for (const Error& e : {plat.unit_start("instr-ota.service"), plat.unit_stop("instr-ota.service"), plat.unit_restart("instr-ota.service")}) EXPECT_EQ(e.code, Errc::Unavailable);
+}
+
+/// @brief With control on, systemctl gets the unit as one argument and no job is waited for.
+TEST(NativeUnits, ControlRunsSystemctlWithoutAShell)
+{
+    char tpl[] = "/tmp/instr-units-XXXXXX";
+    const std::string dir = ::mkdtemp(tpl);
+    {
+        std::ofstream f(dir + "/systemctl");
+        f << "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done > " << dir << "/args\ncase \"$*\" in *denied*) exit 4;; esac\n";
+    }
+    ::chmod((dir + "/systemctl").c_str(), 0755);
+    const std::string path = ::getenv("PATH");
+    ::setenv("PATH", (dir + ":" + path).c_str(), 1);
+    ::setenv("INSTR_UNIT_CONTROL", "1", 1);
+    NativePlatform plat("");
+    EXPECT_TRUE(plat.unit_restart("instr-ota.service; touch " + dir + "/pwned").ok());
+    EXPECT_FALSE(plat.unit_start("denied.service").ok());
+    EXPECT_TRUE(plat.unit_restart("instr-ota.service").ok());
+    ::unsetenv("INSTR_UNIT_CONTROL");
+    ::setenv("PATH", path.c_str(), 1);
+    std::ifstream in(dir + "/args");
+    std::stringstream args;
+    args << in.rdbuf();
+    EXPECT_EQ(args.str(), "[--no-block]\n[--no-ask-password]\n[restart]\n[--]\n[instr-ota.service]\n");
+    struct stat st;
+    EXPECT_NE(::stat((dir + "/pwned").c_str(), &st), 0);
 }

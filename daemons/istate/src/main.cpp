@@ -127,6 +127,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // Before the sockets open: a spoke that registers finds a declared fleet
+    // and a mounted /pst.
+    core.boot(defaults);
+
     std::vector<std::unique_ptr<grpc::Service>> services;
     auto server = instr::istate::build_hub_server(core, run_dir, &services);
     if (!server)
@@ -141,10 +145,10 @@ int main(int argc, char** argv)
     instr::istate::HqClient hq(core, log, hq_target);
     hq.start();
 
-    core.boot(defaults);
     instr::sd_notify_ready();
 
-    // Liveness sweeps + watchdog petting on the main loop.
+    // Liveness sweeps and the watchdog keep-alive, on the main loop.
+    bool required_live = false;
     instr::run_until_stop(
         stop,
         [&] {
@@ -169,11 +173,21 @@ int main(int argc, char** argv)
                     cmd.set_json_args(crash_args.dump());
                     cmd.set_issued_by("istate");
                     // Fire and forget: a forensic capture must never hold up the
-                    // liveness sweep or the watchdog pet (R10).
+                    // liveness sweep or the keep-alive (R10).
                     (void)core.relay_command("logmanager", cmd);
                 }
             }
-            core.orchestrator().pet_watchdog();
+            // systemd owns /dev/watchdog. istate only answers for the suite: no
+            // keep-alive while a required daemon is down, so systemd restarts
+            // istate after WatchdogSec= and finally reboots (instr-istate.service).
+            const bool live = core.orchestrator().required_live();
+            if (live) instr::sd_notify("WATCHDOG=1");
+            if (live != required_live)
+            {
+                required_live = live;
+                if (live) { log.info("istate", "all required daemons are up"); }
+                else { log.error("istate", "a required daemon is down; watchdog keep-alive suspended"); }
+            }
 
             // §6: "an alarm raised before the limit". A log line is not an alarm —
             // nobody is watching the journal on a fielded device, and the whole

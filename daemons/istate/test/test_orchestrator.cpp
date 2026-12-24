@@ -136,25 +136,56 @@ TEST(Orchestrator, RecoversWhenProbeRespondsAgain)
     EXPECT_EQ((*orch.spoke("monitord"))->state, SpokeState::Ready);
 }
 
-/// @brief The watchdog is petted only while every must-live daemon is healthy.
-TEST(Orchestrator, WatchdogPetsOnlyWhenMustLiveHealthy)
+/// @brief The keep-alive condition fails as soon as a required daemon is not answering.
+TEST(Orchestrator, RequiredLiveNeedsEveryRequiredDaemon)
 {
     SimulatedPlatform plat;
     ManualTimeSource ts;
     Orchestrator orch(plat, ts);
-    orch.declare_spokes({"faults", "monitord", "hardware", "networkd"});
+    orch.declare_spokes(startup_order());
+    orch.set_required({"faults", "monitord", "hardware", "networkd"});
+    ASSERT_TRUE(orch.start_all());
+    EXPECT_FALSE(orch.required_live()) << "nothing has registered yet";
     for (const auto& n : {"faults", "monitord", "hardware", "networkd"})
     {
-        orch.register_spoke(n, "1.0.0", 1, {});
+        orch.register_spoke(n, "1.0.0", instr::transport::kProtoSchemaVersion, {});
         orch.mark_ready(n);
     }
-    orch.set_watchdog_required({"faults", "monitord", "hardware", "networkd"});
-    EXPECT_TRUE(orch.pet_watchdog());
-    EXPECT_EQ(plat.watchdog_pets(), 1u);
-    // A degraded must-live daemon stops petting (hardware watchdog = last resort).
-    orch.mark_stopped("monitord");
-    EXPECT_FALSE(orch.pet_watchdog());
-    EXPECT_EQ(plat.watchdog_pets(), 2u); // still pets (but policy reports false)
+    EXPECT_TRUE(orch.required_live());
+
+    // monitord crashes: its channel is gone, so it cannot be pinged.
+    bool attached = false;
+    orch.set_ping_fn([&](const std::string& d, uint64_t) { return d != "monitord" || attached; });
+    ts.mono += 1'000'000'000ull;
+    auto evs = orch.liveness_sweep(0, 30);
+    EXPECT_FALSE(orch.required_live());
+    EXPECT_TRUE(orch.degraded());
+    ASSERT_EQ(evs.size(), 1u);
+    EXPECT_EQ(evs[0].daemon + " " + evs[0].event, "monitord degraded");
+    EXPECT_TRUE(plat.unit_restarts().empty()) << "systemd restarts what exits";
+
+    // It comes back.
+    attached = true;
+    orch.register_spoke("monitord", "1.0.0", instr::transport::kProtoSchemaVersion, {});
+    orch.note_spoke_activity("monitord");
+    EXPECT_TRUE(orch.required_live());
+
+    // Stopping one on purpose is not a failure.
+    EXPECT_TRUE(orch.control("monitord", "stop").ok());
+    EXPECT_TRUE(orch.required_live());
+}
+
+/// @brief A refused or unknown unit request is reported, not swallowed.
+TEST(Orchestrator, ControlReportsFailure)
+{
+    SimulatedPlatform plat;
+    ManualTimeSource ts;
+    Orchestrator orch(plat, ts);
+    orch.declare_spokes(startup_order());
+    EXPECT_EQ(orch.control("sshd", "stop").code, Errc::NotFound);
+    EXPECT_EQ(orch.control("ota", "mask").code, Errc::InvalidArgument);
+    plat.fail_unit_start(true);
+    EXPECT_FALSE(orch.control("ota", "start").ok());
 }
 
 /// @brief start_all requests starts through systemd in dependency order.

@@ -1021,17 +1021,17 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
     /// @return gRPC status.
     grpc::Status SpokeControl(grpc::ServerContext*, const istate::SpokeControlRequest* req, common::Ack* reply) override
     {
-        auto info = core_.orchestrator().spoke(req->daemon());
-        if (!info.ok()) return grpc::Status(grpc::StatusCode::NOT_FOUND, info.error.str());
-        const std::string& action = req->action();
-        if (action == "start")
-            core_.platform().unit_start((*info)->unit);
-        else if (action == "stop")
-            core_.platform().unit_stop((*info)->unit);
-        else if (action == "restart")
-            core_.platform().unit_restart((*info)->unit);
-        else
-            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "action must be start|stop|restart");
+        Error e = core_.orchestrator().control(req->daemon(), req->action());
+        if (e.code == Errc::NotFound) return grpc::Status(grpc::StatusCode::NOT_FOUND, e.str());
+        if (e.code == Errc::InvalidArgument) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, e.message);
+        if (!e.ok())
+        {
+            core_.log().error("istate", req->action() + " of " + req->daemon() + " failed: " + e.str());
+            reply->set_ok(false);
+            reply->set_code("unavailable");
+            reply->set_message(e.message);
+            return grpc::Status::OK;
+        }
         reply->set_ok(true);
         core_.timeline().append("restart", req->action(), "{\"daemon\":\"" + req->daemon() + "\"}", core_.clock());
         return grpc::Status::OK;

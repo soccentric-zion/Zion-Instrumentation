@@ -1,34 +1,49 @@
 [Unit]
-Description=Arches Instrumentation alarms
+Description=Zion Instrumentation alarms
 Documentation=file:///usr/share/doc/instrumentation/interface.md
-# /pst is a separate partition (p4, label "pst"), mounted by pst.mount from
-# meta-arches. This unit's ReadWritePaths live under it and ProtectSystem=strict
-# makes a missing path a start failure, so the ordering must be explicit rather
-# than incidental. See Task.md D-04.
+# /pst is its own partition. ReadWritePaths= below it makes a missing path a
+# start failure, so the mount is an explicit requirement.
 RequiresMountsFor=/pst
 After=instr-istate.service instr-faults.service instr-monitord.service instr-hardware.service
 Wants=instr-istate.service instr-faults.service instr-monitord.service instr-hardware.service
-# istate owns orchestration; systemd owns restart policy and sandboxing (§7.1).
+# A daemon waits for a slow or restarting hub by itself and must never end up
+# permanently failed because of one, so there is no start limit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/instr-alarms
-Restart=on-failure
+Restart=always
 RestartSec=2s
-ReadWritePaths=/pst/state/alarms /run/instrumentation
+RestartSteps=4
+RestartMaxDelaySec=30s
+TimeoutStartSec=3min
+TimeoutStopSec=15s
 User=instr-alarms
 Group=instr
+ReadWritePaths=/pst/state/alarms /run/instrumentation
+CapabilityBoundingSet=
+UMask=0077
 ProtectSystem=strict
+ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 SystemCallArchitectures=native
-ProtectHome=yes
-CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 LimitNOFILE=2048
 
 [Install]

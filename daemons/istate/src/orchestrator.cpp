@@ -76,6 +76,7 @@ const std::map<std::string, std::vector<std::string>>& dependency_edges()
 /// @param names Spoke names to declare.
 void Orchestrator::declare_spokes(const std::vector<std::string>& names)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     for (const auto& n : names)
     {
         SpokeInfo info;
@@ -89,6 +90,7 @@ void Orchestrator::declare_spokes(const std::vector<std::string>& names)
 /// @return True when every required unit started.
 bool Orchestrator::start_all()
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     bool ok = true;
     // Readiness order = startup_order with dependency edges respected (edges
     // are consistent with the declared order).
@@ -114,19 +116,6 @@ bool Orchestrator::start_all()
     return ok;
 }
 
-/// @brief Stop units in reverse order.
-void Orchestrator::stop_all()
-{
-    auto order = startup_order();
-    for (auto it = order.rbegin(); it != order.rend(); ++it)
-    {
-        auto sit = spokes_.find(*it);
-        if (sit == spokes_.end()) continue;
-        (void)plat_.unit_stop(sit->second.unit);
-        sit->second.state = SpokeState::Stopped;
-    }
-}
-
 /// @brief Process a registration handshake.
 /// @param name Spoke registering.
 /// @param build_version Reported build.
@@ -136,6 +125,7 @@ void Orchestrator::stop_all()
 /// @return The handshake outcome.
 Orchestrator::Reg Orchestrator::register_spoke(const std::string& name, const std::string& build_version, uint32_t proto_version, const std::vector<std::string>& capabilities, std::string* refusal_reason)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end())
     {
@@ -168,6 +158,7 @@ Orchestrator::Reg Orchestrator::register_spoke(const std::string& name, const st
 /// @param name Spoke that became ready.
 void Orchestrator::mark_ready(const std::string& name)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end()) return;
     it->second.state = SpokeState::Ready;
@@ -179,6 +170,7 @@ void Orchestrator::mark_ready(const std::string& name)
 /// @param name Spoke that sent data.
 void Orchestrator::note_spoke_activity(const std::string& name)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end()) return;
     it->second.last_seen_mono = ts_.mono_ns();
@@ -190,6 +182,7 @@ void Orchestrator::note_spoke_activity(const std::string& name)
 /// @param name Spoke that stopped.
 void Orchestrator::mark_stopped(const std::string& name)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end()) return;
     it->second.state = SpokeState::Stopped;
@@ -201,6 +194,7 @@ void Orchestrator::mark_stopped(const std::string& name)
 /// @param nonce Ping nonce answered.
 void Orchestrator::note_pong(const std::string& daemon, uint64_t nonce)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(daemon);
     if (it == spokes_.end()) return;
     SpokeInfo& info = it->second;
@@ -220,6 +214,7 @@ void Orchestrator::note_pong(const std::string& daemon, uint64_t nonce)
 /// @return Liveness events to emit.
 std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now_s, double hang_timeout_s)
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     std::vector<LivenessEvent> out;
     const uint64_t now_mono = ts_.mono_ns();
     for (auto& kv : spokes_)
@@ -227,8 +222,7 @@ std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now
         SpokeInfo& info = kv.second;
         if (info.state == SpokeState::Stopped || info.state == SpokeState::Expected) continue;
 
-        // Send this round's ping. A spoke with no open session simply cannot be
-        // pinged; that is a disconnection, which registration handles, not a hang.
+        // Send this round's ping. A spoke with no open session cannot be pinged.
         bool pinged = false;
         if (send_ping_)
         {
@@ -245,7 +239,19 @@ std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now
         auto pit = probes_.find(kv.first);
         bool alive;
         if (pit != probes_.end()) { alive = pit->second(); }
-        else if (!send_ping_ || !pinged)
+        else if (send_ping_ && !pinged)
+        {
+            // Not attached: crashed, or not up yet. That is not a hang (systemd
+            // restarts what exits), but it is not alive either.
+            info.live = false;
+            if (info.state == SpokeState::Ready)
+            {
+                info.state = SpokeState::Degraded;
+                out.push_back({kv.first, "degraded"});
+            }
+            continue;
+        }
+        else if (!send_ping_)
         {
             // No liveness mechanism available: do not invent a hang.
             alive = true;
@@ -287,23 +293,45 @@ std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now
     return out;
 }
 
-/// @brief Pet the watchdog only when every must-live daemon is live.
-/// @return True when the watchdog was petted; false when a must-live daemon is down.
-bool Orchestrator::pet_watchdog()
+/// @brief True while every required daemon is attached and answering.
+///
+/// A daemon an operator stopped on purpose does not count as down.
+/// @return False when a required daemon is missing, disconnected or hung.
+bool Orchestrator::required_live() const
 {
-    // Pet only while every must-live daemon is live; a hung daemon stops the
-    // petting so the hardware watchdog can act as the last resort.
-    for (const auto& name : must_live_)
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    for (const auto& name : required_)
     {
         auto it = spokes_.find(name);
-        if (it == spokes_.end()) continue;
-        if (it->second.state != SpokeState::Ready || !it->second.live)
-        {
-            (void)plat_.watchdog_pet();
-            return false;
-        }
+        if (it == spokes_.end() || it->second.state == SpokeState::Stopped) continue;
+        if (it->second.state != SpokeState::Ready || !it->second.live) return false;
     }
-    return plat_.watchdog_pet().ok();
+    return true;
+}
+
+/// @brief Start, stop or restart a spoke's unit on request.
+/// @param name Spoke to control.
+/// @param action "start", "stop" or "restart".
+/// @return ok() once systemd accepted the request, or why it was refused.
+Error Orchestrator::control(const std::string& name, const std::string& action)
+{
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    auto it = spokes_.find(name);
+    if (it == spokes_.end()) return Error::make(Errc::NotFound, "unknown spoke", name);
+    SpokeInfo& info = it->second;
+    Error e = Error::none();
+    if (action == "start") { e = plat_.unit_start(info.unit); }
+    else if (action == "stop") { e = plat_.unit_stop(info.unit); }
+    else if (action == "restart") { e = plat_.unit_restart(info.unit); }
+    else { return Error::make(Errc::InvalidArgument, "action must be start|stop|restart", action); }
+    if (!e.ok()) return e;
+    if (action == "stop")
+    {
+        info.state = SpokeState::Stopped;
+        info.live = false;
+    }
+    else if (action == "restart" || info.state == SpokeState::Stopped || info.state == SpokeState::Expected) { info.state = SpokeState::Starting; }
+    return Error::none();
 }
 
 /// @brief Look up one spoke.
@@ -311,6 +339,7 @@ bool Orchestrator::pet_watchdog()
 /// @return Pointer to the info, or NotFound.
 Result<const SpokeInfo*> Orchestrator::spoke(const std::string& name) const
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end()) return Result<const SpokeInfo*>::fail(Errc::NotFound, "unknown spoke", name);
     return Result<const SpokeInfo*>::good(&it->second);
@@ -320,6 +349,7 @@ Result<const SpokeInfo*> Orchestrator::spoke(const std::string& name) const
 /// @return True when every declared spoke is Ready.
 bool Orchestrator::all_ready() const
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     for (const auto& kv : spokes_)
         if (kv.second.state != SpokeState::Ready) return false;
     return !spokes_.empty();
@@ -329,6 +359,7 @@ bool Orchestrator::all_ready() const
 /// @return True when any spoke is Degraded or Hung.
 bool Orchestrator::degraded() const
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     for (const auto& kv : spokes_)
         if (kv.second.state == SpokeState::Degraded || kv.second.state == SpokeState::Hung || kv.second.state == SpokeState::Stopped) return true;
     return false;
@@ -338,6 +369,7 @@ bool Orchestrator::degraded() const
 /// @return The fleet status as JSON.
 std::string Orchestrator::status_json() const
 {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     JValue arr = JValue::array();
     for (const auto& kv : spokes_)
     {

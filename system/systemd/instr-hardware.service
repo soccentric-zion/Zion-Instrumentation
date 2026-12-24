@@ -1,30 +1,49 @@
 [Unit]
-Description=Arches Instrumentation hardware
+Description=Zion Instrumentation hardware
 Documentation=file:///usr/share/doc/instrumentation/interface.md
+# /pst is its own partition. ReadWritePaths= below it makes a missing path a
+# start failure, so the mount is an explicit requirement.
+RequiresMountsFor=/pst
 After=instr-istate.service
 Wants=instr-istate.service
-# istate owns orchestration; systemd owns restart policy and sandboxing (§7.1).
+# A daemon waits for a slow or restarting hub by itself and must never end up
+# permanently failed because of one, so there is no start limit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/instr-hardware
-Restart=on-failure
+Restart=always
 RestartSec=2s
-# Device access only (§10).
-ReadWritePaths=/run/instrumentation
+RestartSteps=4
+RestartMaxDelaySec=30s
+TimeoutStartSec=3min
+TimeoutStopSec=15s
 User=instr-hardware
 Group=instr
+# Drives devices through /dev and /sys; access comes from its groups
+# (sysusers.d) and the udev rules.
+ReadWritePaths=/pst/state/hardware /run/instrumentation
+CapabilityBoundingSet=
+UMask=0077
 ProtectSystem=strict
+ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_CAN AF_NETLINK
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 SystemCallArchitectures=native
-ProtectHome=yes
-SupplementaryGroups=gpio input dialout
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 LimitNOFILE=2048
 
 [Install]

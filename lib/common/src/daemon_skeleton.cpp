@@ -23,6 +23,8 @@
 
 #include "instr/common/daemon_skeleton.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 
 #include <sys/socket.h>
@@ -37,6 +39,22 @@
 namespace instr
 {
 
+/// @brief Address of systemd's notification socket, taken out of the environment.
+///
+/// Child processes must not inherit it: journalctl and systemctl would report
+/// their own state as if they were the daemon.
+/// @return The address, empty when running unsupervised.
+static const std::string& notify_address()
+{
+    static const std::string address = [] {
+        const char* p = ::getenv("NOTIFY_SOCKET");
+        std::string a = p ? p : "";
+        ::unsetenv("NOTIFY_SOCKET");
+        return a;
+    }();
+    return address;
+}
+
 /// @brief Parse the shared daemon arguments (@p daemon_name fills DaemonArgs::name).
 /// @param argc Argc from main().
 /// @param argv Argv from main().
@@ -46,6 +64,7 @@ DaemonArgs parse_daemon_args(int argc, char** argv, const std::string& daemon_na
 {
     DaemonArgs a;
     a.name = daemon_name;
+    (void)notify_address(); // before any thread or child process exists
     // Environment first so a container can select the simulated platform for
     // every daemon at once; an explicit flag still wins.
     if (const char* env = ::getenv("INSTR_PLATFORM")) a.platform = env;
@@ -91,9 +110,8 @@ void install_signal_handlers(std::atomic<bool>& stop_flag)
 /// @return False when NOTIFY_SOCKET is unset (running unsupervised).
 bool sd_notify(const std::string& status)
 {
-    const char* path = ::getenv("NOTIFY_SOCKET");
-    if (!path || !*path) return false;
-    std::string addr = path;
+    std::string addr = notify_address();
+    if (addr.empty()) return false;
     int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
     struct sockaddr_un sa;
@@ -103,11 +121,11 @@ bool sd_notify(const std::string& status)
     {
         // Abstract socket: replace leading '@' with NUL.
         addr[0] = '\0';
-        std::memcpy(sa.sun_path, addr.data(), addr.size());
+        std::memcpy(sa.sun_path, addr.data(), std::min(addr.size(), sizeof(sa.sun_path)));
     }
     else { std::strncpy(sa.sun_path, addr.c_str(), sizeof(sa.sun_path) - 1); }
     std::string msg = status;
-    ssize_t n = ::sendto(fd, msg.data(), msg.size(), 0, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
+    ssize_t n = ::sendto(fd, msg.data(), msg.size(), 0, reinterpret_cast<struct sockaddr*>(&sa), socklen_t(offsetof(struct sockaddr_un, sun_path) + std::min(addr.size(), sizeof(sa.sun_path))));
     ::close(fd);
     return n >= 0;
 }

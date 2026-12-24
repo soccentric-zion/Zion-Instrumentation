@@ -31,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -93,7 +94,7 @@ const std::vector<std::string>& startup_order();
 /// @return The dependency edges.
 const std::map<std::string, std::vector<std::string>>& dependency_edges();
 
-/// @brief Spoke lifecycle orchestrator: ordering, registration, liveness, watchdog.
+/// @brief Spoke lifecycle orchestrator: ordering, registration, liveness.
 class Orchestrator
 {
   public:
@@ -115,8 +116,6 @@ class Orchestrator
     /// re-registers on its own retry; istate keeps operating).
     /// @return True when every required unit started.
     bool start_all();
-    /// @brief Stop in reverse order.
-    void stop_all();
 
     /// @brief Spoke registration handshake outcome (proto mismatch refuses + alarms).
     enum class Reg
@@ -185,17 +184,23 @@ class Orchestrator
     /// @return Liveness events to emit.
     std::vector<LivenessEvent> liveness_sweep(double now_s, double hang_timeout_s);
 
-    /// @brief Watchdog policy: pet only while every must-live daemon is live.
-    /// @param names Daemons that must be live for a pet.
-    void set_watchdog_required(const std::vector<std::string>& names)
+    /// @brief Name the daemons the device cannot do without.
+    /// @param names Daemons required_live() checks.
+    void set_required(const std::vector<std::string>& names)
     {
-        must_live_ = names;
+        required_ = names;
     }
-    /// @brief Pet the watchdog when safe; false when a must-live daemon is down.
-    /// @param now_s Current monotonic seconds.
-    /// @param hang_timeout_s Silence threshold in seconds.
-    /// @return Liveness events to emit.
-    bool pet_watchdog();
+    /// @brief True while every required daemon is attached and answering.
+    ///
+    /// istate sends its watchdog keep-alive to systemd only while this holds.
+    /// @return False when a required daemon is missing, disconnected or hung.
+    bool required_live() const;
+
+    /// @brief Start, stop or restart a spoke's unit on request.
+    /// @param name Spoke to control.
+    /// @param action "start", "stop" or "restart".
+    /// @return ok() once systemd accepted the request, or why it was refused.
+    Error control(const std::string& name, const std::string& action);
 
     /// @brief All managed spokes.
     /// @return All managed spokes.
@@ -233,7 +238,8 @@ class Orchestrator
     std::map<std::string, std::function<bool()>> probes_;      ///< Per-spoke probe overrides.
     std::function<bool(const std::string&, uint64_t)> send_ping_;   ///< Ping sender.
     uint64_t next_nonce_ = 1;         ///< Ping nonce generator.
-    std::vector<std::string> must_live_;    ///< Watchdog-gating daemons.
+    std::vector<std::string> required_;     ///< Daemons the keep-alive depends on.
+    mutable std::recursive_mutex mu_;       ///< Guards the spoke table: gRPC threads and the main loop share it.
     std::function<void(const std::string&, const std::string&)> event_sink_;   ///< Event sink.
 };
 

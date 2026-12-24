@@ -17,7 +17,7 @@
  * @file lib/platform/include/instr/platform/native.h
  * @brief native platform implementation
  *
- * Reads standard Linux interfaces (sysfs/procfs, /dev/watchdog, boot
+ * Reads standard Linux interfaces (sysfs/procfs, boot
  * counters) that are common across the nine targets; board-specific device
  * topology comes from descriptors, never from code (R9). Network/systemd
  * mutations are dry-run recorded unless INSTR_APPLY_NETWORK=1 so the same
@@ -79,8 +79,8 @@ std::string render_nat_ruleset(const JValue& forwards);
 class NativePlatform : public IPlatform
 {
   public:
-    /// @brief Tear down open descriptors (watchdog, kmsg follow).
-    /// @return Tear down open descriptors (watchdog, kmsg follow).
+    /// @brief Tear down open descriptors (kmsg follow).
+    /// @return Tear down open descriptors (kmsg follow).
     ~NativePlatform() override;
     /// @brief Construct the platform rooted at @p sysroot ("/" on a device).
     explicit NativePlatform(std::string sysroot = "/");
@@ -131,13 +131,6 @@ class NativePlatform : public IPlatform
 /// @brief Power source readings.
 /// @return Power source readings.
     std::vector<PowerSource> power_sources() override;
-/// @brief Configure the hardware watchdog timeout (0 disarms where supported).
-/// @param seconds Watchdog timeout in seconds (0 disarms where supported).
-    /// @return ok(), or the device error.
-    Error watchdog_set_timeout_s(int seconds) override;
-    /// @brief Pet the hardware watchdog.
-    /// @return ok(), or the device error.
-    Error watchdog_pet() override;
     /// @brief True when a time source is currently disciplined.
     /// @return True when a source is disciplined.
     bool time_locked() override;
@@ -299,14 +292,24 @@ class NativePlatform : public IPlatform
     /// @param path Directory to list under the sysroot.
     /// @return Entry names.
     std::vector<std::string> list_dir(const std::string& path);
+    /// @brief True when a path exists under the sysroot (never reads it).
+    /// @param path Path to test.
+    /// @return True when it exists.
+    bool path_exists(const std::string& path) const;
+    /// @brief True when this process may start, stop and restart units.
+    /// @return True when INSTR_UNIT_CONTROL=1 or network application is on.
+    bool unit_control_enabled() const;
+    /// @brief Ask systemd to act on a unit, without waiting for the job.
+    /// @param verb systemctl verb.
+    /// @param unit Unit name.
+    /// @return ok() once systemd accepted the job.
+    Error unit_job(const std::string& verb, const std::string& unit);
     /// @brief True when INSTR_APPLY_NETWORK=1 (mutations allowed).
     /// @return True when INSTR_APPLY_NETWORK=1 (mutations allowed).
     bool apply_enabled() const;
 
     std::vector<std::string> applied_commands_; ///< Log of executed/intended network commands.
     std::string sysroot_; ///< File-access root ("/" on device).
-    int watchdog_fd_ = -1; ///< Open watchdog device descriptor.
-    bool watchdog_opened_ = false; ///< True once the watchdog has been configured.
 };
 
 } // namespace platform

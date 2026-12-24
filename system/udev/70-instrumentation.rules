@@ -1,11 +1,8 @@
 # Device access where the Hardware daemon requires it (REQ §13).
-# GPIO char devices
+# /dev/watchdog is not here: systemd is its only user.
+# GPIO character devices
 KERNEL=="gpiochip*", SUBSYSTEM=="gpio", GROUP="gpio", MODE="0660"
-# LEDs
-SUBSYSTEM=="leds", GROUP="instr-hardware", MODE="0660"
-# CAN interfaces
-KERNEL=="can*", SUBSYSTEM=="net", GROUP="instr-hardware", MODE="0660"
-# USB device reset authorization
-KERNEL=="usb*", SUBSYSTEM=="usb", GROUP="instr-hardware", MODE="0660"
-# Hardware watchdog
-KERNEL=="watchdog", GROUP="instr-istate", MODE="0660"
+# LEDs and USB port authorization are sysfs attributes, which GROUP= and MODE=
+# do not reach.
+ACTION=="add", SUBSYSTEM=="leds", RUN+="/bin/chgrp instr-hardware /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/bin/chgrp instr-hardware /sys%p/authorized", RUN+="/bin/chmod g+w /sys%p/authorized"
