@@ -74,15 +74,11 @@
     },
     "ssh": {
       "type": "object",
-      "description": "SSH access.",
+      "description": "SSH access, with keys only: the image refuses passwords.",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "SSH accepts connections. Default false."
-        },
-        "keys_only": {
-          "type": "boolean",
-          "description": "Refuse passwords. Default true."
+          "description": "SSH accepts connections. Needs at least one key. Default false."
         },
         "authorized_keys": {
           "type": "array",

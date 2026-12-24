@@ -178,7 +178,6 @@ struct Settings
     std::string timezone;                 ///< Empty = leave as is.
     std::vector<std::string> ntp_servers; ///< chrony servers.
     bool ssh_enabled = false;             ///< SSH accepts connections.
-    bool ssh_keys_only = true;            ///< Refuse passwords.
     std::vector<UserKeys> authorized_keys;   ///< Public keys per user.
     std::vector<std::string> dns_servers; ///< DNS servers.
     std::vector<std::string> dns_search;  ///< Search domains.

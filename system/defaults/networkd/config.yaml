@@ -14,7 +14,6 @@ ntp:
   servers: []
 ssh:
   enabled: false
-  keys_only: true
   authorized_keys: []
 dns:
   servers: []

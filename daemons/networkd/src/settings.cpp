@@ -517,7 +517,7 @@ void Checker::check_host(const Settings& s)
             if (!raw.ok() || (*raw).size() <= head.size() || (*raw).compare(0, head.size(), head) != 0) add(kp, "the key data is damaged or incomplete");
         }
     }
-    if (s.ssh_enabled && s.ssh_keys_only && total == 0) add("/ssh/authorized_keys", "SSH with keys only needs at least one key");
+    if (s.ssh_enabled && total == 0) add("/ssh/authorized_keys", "SSH needs at least one key, passwords are refused");
 }
 
 } // namespace
@@ -532,7 +532,6 @@ Settings parse(const JValue& doc)
     if (const JValue* ssh = doc.find("ssh"))
     {
         s.ssh_enabled = ssh->get_bool("enabled", false);
-        s.ssh_keys_only = ssh->get_bool("keys_only", true);
         for (const auto& u : items(ssh, "authorized_keys")) s.authorized_keys.push_back({u.get_string("user"), strings(&u, "keys")});
     }
     if (const JValue* dns = doc.find("dns"))
@@ -929,8 +928,6 @@ std::map<std::string, File> render(const Settings& s, bool ssh_open, const std::
         for (const auto& n : s.ntp_servers) text += "server " + n + " iburst prefer\n";
         out[dir + "chrony/zion.sources"] = {text, Access::Public, ""};
     }
-    const std::string pw = s.ssh_keys_only ? "no" : "yes";
-    out[dir + "sshd/10-zion.conf"] = {std::string(kHeader) + "PasswordAuthentication " + pw + "\nKbdInteractiveAuthentication " + pw + "\n", Access::Public, ""};
     for (const auto& u : s.authorized_keys)
     {
         std::string text;

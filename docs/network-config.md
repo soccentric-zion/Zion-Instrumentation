@@ -80,7 +80,6 @@ Forwarded traffic is dropped unless it belongs to `masquerade`, `port_forwards` 
 | `timezone` | IANA name; empty keeps the current one |
 | `ntp.servers` | chrony servers preferred over those of the image |
 | `ssh.enabled` | Default off |
-| `ssh.keys_only` | Default on. With it, enabling SSH needs at least one key |
 | `ssh.authorized_keys` | List of `{user, keys}`; `root` is refused |
 
 ## State
@@ -92,6 +91,6 @@ Forwarded traffic is dropped unless it belongs to `masquerade`, `port_forwards` 
 All in `/run`, so they are gone after a reboot and written again from the document:
 
 - `/run/systemd/network/00-zion-<name>.network` and `.netdev`
-- `/run/zion-net/nftables.nft`, `chrony/zion.sources`, `sshd/10-zion.conf`, `authorized_keys/<user>`, `wpa_supplicant-<if>.conf`, `hostapd-<if>.conf`
+- `/run/zion-net/nftables.nft`, `chrony/zion.sources`, `authorized_keys/<user>`, `wpa_supplicant-<if>.conf`, `hostapd-<if>.conf`
 
 A file of the image that already says the same is left in charge and no file is written. A file that does not change is not written again, and only services whose files changed are reloaded.

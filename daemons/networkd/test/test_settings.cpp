@@ -161,7 +161,8 @@ TEST(NetworkSettings, ProblemsNameTheField)
         {"ntp: {servers: [\"a b\"]}", "/ntp/servers/0: "},
         {"hostname: -bad", "/hostname: "},
         {"timezone: ../../etc/passwd", "/timezone: "},
-        {"ssh: {enabled: true}", "/ssh/authorized_keys: SSH with keys only"},
+        {"ssh: {keys_only: false}", "/ssh/keys_only: additional property"},
+        {"ssh: {enabled: true}", "/ssh/authorized_keys: SSH needs at least one key"},
         {"ssh: {authorized_keys: [{user: root, keys: []}]}", "/ssh/authorized_keys/0/user: "},
         {"ssh: {authorized_keys: [{user: zion, keys: [\"ssh-ed25519 AAAAC3Nz\"]}]}", "/ssh/authorized_keys/0/keys/0: "},
         {"ssh: {authorized_keys: [{user: zion, keys: [\"command=\\\"x\\\" ssh-ed25519 AAAAC3Nz\"]}]}", "/ssh/authorized_keys/0/keys/0: "},
@@ -179,7 +180,7 @@ TEST(NetworkSettings, KnowsWhichChangesCanCutTheConnection)
 {
     auto cuts = [](const std::string& a, const std::string& b) { return can_cut_connectivity(*json_from_yaml_text(a), *json_from_yaml_text(b)); };
     const std::string base = "interfaces: [{name: end0, type: ethernet}]\n";
-    EXPECT_FALSE(cuts(base, base + "hostname: x\ntimezone: UTC\nntp: {servers: [a]}\nssh: {enabled: true, keys_only: false, authorized_keys: [{user: zion, keys: [k]}]}\n"));
+    EXPECT_FALSE(cuts(base, base + "hostname: x\ntimezone: UTC\nntp: {servers: [a]}\nssh: {enabled: true, authorized_keys: [{user: zion, keys: [k]}]}\n"));
     EXPECT_FALSE(cuts(base, "interfaces: [{name: end0, type: ethernet, ipv4: {method: dhcp}, metric: 100}]\nfirewall: {enabled: true}\n"));
     EXPECT_TRUE(cuts(base, "interfaces: [{name: end0, type: ethernet, enabled: false}]\n"));
     EXPECT_TRUE(cuts(base, base + "dns: {servers: [10.0.0.1]}\n"));
@@ -198,4 +199,39 @@ TEST(NetworkSettings, RedactsSecrets)
     EXPECT_NE(text.find("zion-setup"), std::string::npos);
     EXPECT_NE(text.find(kRedacted), std::string::npos);
     EXPECT_EQ(redact(*json_from_yaml_text(slurp(kTestDir + "/golden/layered.yaml"))).dump().find("ICEiIyQl"), std::string::npos);
+}
+
+// Zion-Configuration and others may have nftables tables of their own on the
+// same device. A global flush would drop them, so scoping is a safety property.
+
+/// @brief The script touches one table, its own, and never flushes the rest.
+TEST(FirewallScoping, TouchesOnlyItsOwnTable)
+{
+    for (const char* doc : {"{}", "firewall: {enabled: false}", "firewall: {rules: [{action: allow, protocol: tcp, ports: \"443\"}], masquerade: [end0], port_forwards: [{protocol: tcp, listen_port: 8080, destination: 10.0.0.5, destination_port: 80}]}"})
+    {
+        const std::string nft = render_nftables(parse(*json_from_yaml_text(doc)), false);
+        EXPECT_EQ(nft.find("flush"), std::string::npos) << nft;
+        size_t tables = 0;
+        for (size_t at = nft.find("table "); at != std::string::npos; at = nft.find("table ", at + 1), ++tables) EXPECT_EQ(nft.compare(at, 15, "table inet zion"), 0) << nft;
+        EXPECT_GE(tables, 2u);
+        // The empty declaration comes first, or the delete fails on a fresh boot.
+        EXPECT_LT(nft.find("table inet zion { }"), nft.find("delete table inet zion")) << nft;
+    }
+}
+
+/// @brief NAT lives in the same table, so applying again replaces it.
+TEST(FirewallScoping, NatRulesAreReplacedNotAppended)
+{
+    const std::string nft = render_nftables(parse(*json_from_yaml_text("firewall: {port_forwards: [{protocol: tcp, listen_port: 8080, destination: 10.0.0.5, destination_port: 80}]}")), false);
+    EXPECT_NE(nft.find("tcp dport 8080 dnat ip to 10.0.0.5:80"), std::string::npos) << nft;
+    EXPECT_EQ(render_nftables(parse(*json_from_yaml_text("{}")), false).find("type nat"), std::string::npos);
+}
+
+/// @brief No rule can close the ways back in: they come before the rules of the user.
+TEST(FirewallScoping, GeneratedFirewallAlwaysAdmitsTheTunnelAndTheWebPage)
+{
+    const std::string nft = render_nftables(parse(*json_from_yaml_text("wireguard: [{name: wg0, listen_port: 51820, addresses: [10.9.0.1/24], peers: []}]\nfirewall: {rules: [{action: deny, protocol: tcp}, {action: deny}]}")), false);
+    const size_t deny = nft.find("meta l4proto tcp drop");
+    ASSERT_NE(deny, std::string::npos) << nft;
+    for (const char* keep : {"ct state established,related accept", "udp dport 51820 accept", "tcp dport { 80, 8443 } accept", "udp sport 67 udp dport 68 accept", "ipv6-icmp } accept"}) EXPECT_LT(nft.find(keep), deny) << keep;
 }
