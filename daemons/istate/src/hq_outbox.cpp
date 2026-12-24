@@ -165,6 +165,14 @@ void HqOutbox::set_on_overflow(std::function<void(bool, uint64_t)> f)
     on_overflow_ = std::move(f);
 }
 
+/// @brief Where the names of degraded units in a health report come from.
+/// @param f Returns the names.
+void HqOutbox::set_degraded_units(std::function<std::vector<std::string>()> f)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    degraded_units_ = std::move(f);
+}
+
 /// @brief Wall time of a monotonic time of this boot.
 int64_t HqOutbox::unix_ms(uint64_t mono_ns)
 {
@@ -240,6 +248,8 @@ void HqOutbox::telemetry(const std::string& payload_json)
             rep.set_at_unix_ms(unix_ms(uint64_t(j->get_number("mono_ns"))));
             if (const JValue* f = h->find("factors"); f && f->is_object())
                 for (const auto& kv : f->members()) (*rep.mutable_factors())[utf8_clean(kv.first)] = kv.second.as_number();
+            if (degraded_units_)
+                for (const auto& u : degraded_units_()) rep.add_degraded_units(utf8_clean(u));
             if (std::isfinite(rep.score())) health_ = std::move(rep);
         }
     }

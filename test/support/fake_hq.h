@@ -98,7 +98,9 @@ class FakeHq final : public zionhq::agent::AgentLink::Service
     int refused = 0;                                    ///< Streams refused.
     int kill_after = 0;                                 ///< End the stream after this many durable frames, once.
     bool kill_before_ack = false;                       ///< …having stored but not acked the last one.
+    std::string upload_url = "https://storage.example/put"; ///< Answer to every upload request.
     bool withhold_acks = false;                         ///< Store but never ack.
+    bool drop_when_greeted = false;                     ///< End every stream after the first heartbeat ack.
     bool mute = false;                                  ///< Answer nothing at all.
     int heartbeat_interval_s = 1;                       ///< Asked of the device.
     int64_t time_offset_ms = 0;                         ///< HQ's clock minus ours.
@@ -217,7 +219,7 @@ class FakeHq final : public zionhq::agent::AgentLink::Service
                     if (f.has_log_upload_request())
                     {
                         out.mutable_signed_upload_url()->set_request_ref(f.log_upload_request().request_ref());
-                        out.mutable_signed_upload_url()->set_upload_url("https://storage.example/put");
+                        out.mutable_signed_upload_url()->set_upload_url(upload_url);
                     }
                 }
                 if (mute) out.Clear();
@@ -228,7 +230,7 @@ class FakeHq final : public zionhq::agent::AgentLink::Service
                 std::lock_guard<std::mutex> lk(write_mu);
                 stream->Write(out);
             }
-            if (die) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "gateway restarting");
+            if (die || (drop_when_greeted && out.has_heartbeat_ack())) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "gateway restarting");
         } while (stream->Read(&f));
         return grpc::Status::OK;
     }

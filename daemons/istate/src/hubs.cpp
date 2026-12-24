@@ -23,6 +23,8 @@
 
 #include "instr/istate/hubs.h"
 
+#include "instr/istate/hq_client.h"
+
 #include "instr/common/version_gen.h"
 
 #include <atomic>
@@ -636,6 +638,30 @@ class TelemetryHubImpl : public TypedHub<telemetry::TelemetryHub::Service, telem
             o.set("health_score", JValue(f.batch().health().score()));
             o.set("firmware_version", JValue(f.batch().firmware_version()));
             o.set("mono_ns", JValue(double(f.batch().ts().mono_ns())));
+            JValue samples = JValue::array();
+            for (const auto& rec : f.batch().records())
+            {
+                JValue s = JValue::object();
+                s.set("metric", JValue(rec.metric()));
+                s.set("value", JValue(rec.value()));
+                s.set("mono_ns", JValue(double(rec.window_end_mono_ns() ? rec.window_end_mono_ns() : rec.ts().mono_ns())));
+                JValue tags = JValue::object();
+                for (const auto& kv : rec.tags()) tags.set(kv.first, JValue(kv.second));
+                if (!rec.unit().empty()) tags.set("unit", JValue(rec.unit()));
+                if (!rec.agg_fn().empty()) tags.set("agg", JValue(rec.agg_fn()));
+                s.set("tags", tags);
+                samples.push(s);
+            }
+            o.set("samples", samples);
+            if (f.batch().has_health())
+            {
+                JValue health = JValue::object();
+                health.set("score", JValue(f.batch().health().score()));
+                JValue factors = JValue::object();
+                for (const auto& kv : f.batch().health().factors()) factors.set(kv.first, JValue(kv.second));
+                health.set("factors", factors);
+                o.set("health", health);
+            }
             m.payload_json = o.dump();
             m.ts = f.batch().ts();
         }
@@ -1069,6 +1095,58 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         return grpc::Status::OK;
     }
 
+    /// @brief Configuration API: pair with HQ.
+    /// @param req Address, token and optional CA.
+    /// @param reply Outcome with its error code.
+    /// @return gRPC status.
+    grpc::Status PairHq(grpc::ServerContext*, const istate::PairHqRequest* req, istate::PairHqReply* reply) override
+    {
+        HqClient* hq = core_.hq();
+        if (!hq) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "istate is still starting");
+        auto r = hq->pair(req->endpoint(), req->pairing_token(), req->ca_pem(), req->actor());
+        reply->set_ok(r.ok);
+        reply->set_error_code(r.code);
+        reply->set_error(utf8_clean(r.error));
+        reply->set_device_id(r.device_id);
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: leave HQ.
+    /// @param req Who asks.
+    /// @param reply Ack.
+    /// @return gRPC status.
+    grpc::Status UnpairHq(grpc::ServerContext*, const istate::UnpairHqRequest* req, common::Ack* reply) override
+    {
+        HqClient* hq = core_.hq();
+        if (!hq) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "istate is still starting");
+        const Error e = hq->unpair(req->actor());
+        reply->set_ok(e.ok());
+        if (!e.ok())
+        {
+            reply->set_code(errc_name(e.code));
+            reply->set_message(e.message);
+        }
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: state of the link to HQ.
+    /// @param reply The state.
+    /// @return gRPC status.
+    grpc::Status GetHqLink(grpc::ServerContext*, const istate::HqLinkRequest*, istate::HqLinkStatus* reply) override
+    {
+        HqClient* hq = core_.hq();
+        if (!hq) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "istate is still starting");
+        const auto s = hq->status();
+        reply->set_state(s.state);
+        reply->set_endpoint(s.endpoint);
+        reply->set_device_id(s.device_id);
+        reply->set_last_error(utf8_clean(s.last_error));
+        reply->set_last_online_unix_ms(s.last_online_unix_ms);
+        reply->set_spool_pending(core_.outbox().spool().pending());
+        reply->set_config_revision(s.config_revision);
+        return grpc::Status::OK;
+    }
+
     /// @brief Configuration API: list managed spokes and their state.
     /// @param reply Receives the spoke states.
     /// @return gRPC status.
@@ -1311,8 +1389,7 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         if (!head.data().empty() || head.size_bytes() == 0) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "the first message carries size_bytes and no data");
         if (head.filename().size() > 255) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "filename too long");
         auto source = std::make_shared<UploadStream>(reader, head.size_bytes());
-        auto r = core_.updates().upload(
-            head.filename(), head.size_bytes(), head.sha256(), source, [&] { return !ctx->IsCancelled() && !source->stalled(120); }, [&] { ctx->TryCancel(); });
+        auto r = core_.updates().upload(head.filename(), head.size_bytes(), head.sha256(), source, [&] { return !ctx->IsCancelled() && !source->stalled(120); }, [&] { ctx->TryCancel(); });
         JValue detail = JValue::object();
         detail.set("action", JValue(std::string("upload")));
         detail.set("filename", JValue(head.filename()));
@@ -1710,162 +1787,6 @@ std::unique_ptr<HubServer> build_hub_server(IstateCore& core, const std::string&
         services->push_back(std::move(application));
     }
     return HubServer::start(run_dir, endpoints, core.log());
-}
-
-// ---- HQ session client ----
-
-/// @brief Construct the HQ client over the tunnel target.
-/// @param core istate core.
-/// @param log Logger.
-/// @param hq_target HQ tunnel target.
-HqClient::HqClient(IstateCore& core, Logger& log, const std::string& hq_target) : core_(core), log_(log), target_(hq_target)
-{
-}
-
-/// @brief Start the session loop.
-void HqClient::start()
-{
-    running_ = true;
-    thread_ = std::thread([this] { run_loop(); });
-}
-
-/// @brief Stop the session loop.
-void HqClient::stop()
-{
-    running_ = false;
-    if (thread_.joinable()) thread_.join();
-}
-
-/// @brief Session loop with jittered backoff between attempts.
-void HqClient::run_loop()
-{
-    // The HQ session is last in the startup order and never a precondition
-    // for local operation (§7.1). Jittered exponential backoff on reconnect
-    // (§3.4/§11); fleet-wide simultaneous boot does not stampede HQ.
-    while (running_.load())
-    {
-        // Always wait between attempts, even after a good session: an HQ that
-        // accepts and then drops us must not be redialled in a tight loop.
-        if (try_session()) backoff_.reset();
-        if (!running_.load()) break;
-        double d = backoff_.next();
-        log_.info("istate", "HQ session retry in " + std::to_string(d) + "s");
-        double slept = 0;
-        while (slept < d && running_.load())
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            slept += 0.1;
-        }
-    }
-}
-
-/// @brief Dial HQ and wait for the transport to come up.
-/// @param channel Channel to connect.
-/// @return True when connected; false on failure, timeout or stop().
-bool HqClient::wait_connected(grpc::Channel& channel)
-{
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (running_.load() && std::chrono::steady_clock::now() < deadline)
-    {
-        const grpc_connectivity_state state = channel.GetState(true);
-        if (state == GRPC_CHANNEL_READY) return true;
-        if (state == GRPC_CHANNEL_TRANSIENT_FAILURE || state == GRPC_CHANNEL_SHUTDOWN) return false;
-        // Short slices so stop() is responsive.
-        channel.WaitForStateChange(state, std::chrono::system_clock::now() + std::chrono::milliseconds(200));
-    }
-    return false;
-}
-
-/// @brief One HQ session: stream spooled data, receive pushes and commands.
-bool HqClient::try_session()
-{
-    auto channel = grpc::CreateCustomChannel(target_, grpc::InsecureChannelCredentials(), grpc::ChannelArguments());
-    // Opening a stream succeeds even when nobody is listening, so the transport
-    // has to be up before this counts as a session.
-    if (!wait_connected(*channel))
-    {
-        core_.hq_session().on_disconnected();
-        return false;
-    }
-    auto stub = istate::HqPeer::NewStub(channel);
-    grpc::ClientContext ctx;
-    const auto opened = std::chrono::steady_clock::now();
-    auto rw = stub->Session(&ctx);
-    connected_ = true;
-    core_.hq_session().on_connected();
-    log_.info("istate", "HQ session established");
-
-    // Reader thread: HQ frames (config push / OTA command / backpressure).
-    std::atomic<bool> open{true};
-    // Reader thread: drains HQ replies so the writer never blocks on a full stream buffer.
-    std::thread reader([this, &rw, &open] {
-        istate::HqFrame hf;
-        while (open.load() && rw->Read(&hf))
-        {
-            if (hf.has_backpressure()) { core_.set_hq_backpressure(hf.backpressure().pause()); }
-            else if (hf.has_config_push())
-            {
-                // Signed config push verified on device (§9).
-                auto r = core_.config_service().apply_signed(hf.config_push().daemon(), hf.config_push().yaml(), hf.config_push().key_id(), hf.config_push().signature(), crypto::hex_encode(hf.config_push().hmac()), core_.enrollment_secret());
-                if (r.ok())
-                {
-                    log_.info("istate", "signed config push applied for " + hf.config_push().daemon());
-                    if (core_.config_service().last_push_used_legacy_hmac())
-                        log_.warning("istate", "config push verified by shared secret, not signature: provision an "
-                                               "HQ signing key on this device");
-                    // The spoke runs on what /pst now holds (R4).
-                    core_.config_changed(hf.config_push().daemon());
-                }
-                else
-                {
-                    log_.error("istate", "signed config push REFUSED: " + r.error.message);
-                    core_.push_event_to_spool("{\"kind\":\"config_push_refused\",\"daemon\":\"" + hf.config_push().daemon() + "\"}");
-                }
-            }
-            else if (hf.has_ota_command() || hf.has_command())
-            {
-                const common::Command& cmd = hf.has_ota_command() ? hf.ota_command() : hf.command();
-                std::string daemon = hf.has_ota_command() ? "ota" : cmd.issued_by();
-                core_.relay_command(daemon.empty() ? "ota" : daemon, cmd);
-            }
-        }
-        open = false;
-    });
-
-    // Writer: drain the northbound spool while connected (with pacing so a
-    // fleet booting together honours backpressure, §11).
-    while (open.load() && running_.load())
-    {
-        if (core_.hq_backpressured())
-        {
-            struct timespec ts
-            {
-                0, 200 * 1000 * 1000
-            };
-            nanosleep(&ts, nullptr);
-            continue;
-        }
-        auto rep = core_.drain_northbound(50);
-        // Nothing went out — empty spool or a refused send. Either way, wait.
-        if (rep.sent == 0)
-        {
-            struct timespec ts
-            {
-                0, 500 * 1000 * 1000
-            };
-            nanosleep(&ts, nullptr);
-        }
-        if (core_.hq_session().state() == istate::HqSession::State::Backpressured) continue;
-    }
-    // stop(): the reader is blocked in Read() until the stream is cancelled.
-    if (open.load()) ctx.TryCancel();
-    open = false;
-    reader.join();
-    grpc::Status status = rw->Finish();
-    connected_ = false;
-    core_.hq_session().on_disconnected();
-    if (running_.load()) log_.warning("istate", "HQ session ended: " + (status.ok() ? std::string("closed by HQ") : status.error_message()));
-    return std::chrono::steady_clock::now() - opened >= std::chrono::seconds(10);
 }
 
 } // namespace istate

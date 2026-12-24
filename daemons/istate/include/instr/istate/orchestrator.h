@@ -219,6 +219,9 @@ class Orchestrator
     /// @brief True when any spoke is Degraded or Hung.
     /// @return All managed spokes.
     bool degraded() const;
+    /// @brief Names of the spokes that make degraded() true.
+    /// @return The names.
+    std::vector<std::string> degraded_units() const;
     /// @brief Render the fleet status as JSON (ctrl "status").
     /// @param name Spoke to look up.
     /// @return Pointer to the info, or NotFound.

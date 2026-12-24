@@ -111,18 +111,13 @@ struct Harness
     }
 };
 
-// Simulated HQ: implements the northbound send hook and backpressure.
-struct SimHq
+/// @brief Frames waiting for HQ that satisfy @p f.
+template <typename F> static int waiting(IstateCore& core, F f)
 {
-    std::vector<std::pair<std::string, std::string>> received;
-    bool accept = true;
-    bool send(const std::string& type, const std::string& json)
-    {
-        if (!accept) return false;
-        received.emplace_back(type, json);
-        return true;
-    }
-};
+    int n = 0;
+    for (const auto& o : core.outbox().read(0, 1000, 1'000'000)) n += f(o.frame) ? 1 : 0;
+    return n;
+}
 
 } // namespace
 
@@ -159,18 +154,15 @@ TEST(IntegrationSpool, ProtectedAndDroppableClassesFlowNorthbound)
 {
     Harness h;
     h.core->boot(h.defaults());
-    SimHq hq;
-    h.core->set_hq_send([&](const std::string& t, const std::string& j) { return hq.send(t, j); });
     // Faults in (protected) and telemetry in (droppable).
     h.core->on_spoke_msg(spoke_msg("faults", "fault", "{\"fault_id\":845575041}", stamp_of(h.ts)));
     for (int i = 0; i < 30; ++i) h.core->on_spoke_msg(spoke_msg("monitord", "sample", "{\"metric\":\"cpu.util\",\"value\":10}", stamp_of(h.ts)));
-    auto rep = h.core->drain_northbound(100);
-    EXPECT_GT(rep.sent, 0u);
-    // Faults arrived.
-    bool saw_fault = false;
-    for (const auto& kv : hq.received)
-        if (kv.first == "fault") saw_fault = true;
-    EXPECT_TRUE(saw_fault);
+    EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_fault_event(); }), 1);
+    // Raw samples are telemetry's input, not HQ's.
+    EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_telemetry_batch(); }), 0);
+    h.core->outbox().set_paired(true);
+    h.core->on_spoke_msg(spoke_msg("telemetry", "batch", "{\"samples\":[{\"metric\":\"cpu.util\",\"value\":10}]}", stamp_of(h.ts)));
+    EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_telemetry_batch(); }), 1);
     h.core->shutdown();
 }
 
@@ -179,8 +171,6 @@ TEST(IntegrationAlarm, CriticalAlarmTimelineSnapshotRequestAndProtectedSpool)
 {
     Harness h;
     h.core->boot(h.defaults());
-    SimHq hq;
-    h.core->set_hq_send([&](const std::string& t, const std::string& j) { return hq.send(t, j); });
     // alarms declares a CRITICAL alarm (snapshot request included, §7.6).
     h.core->on_spoke_msg(spoke_msg("alarms", "alarm",
                                    "{\"alarm_id\":273059847,\"action\":\"raise\",\"severity\":4,"
@@ -194,11 +184,7 @@ TEST(IntegrationAlarm, CriticalAlarmTimelineSnapshotRequestAndProtectedSpool)
         if (e.kind == "alarm") saw_alarm = true;
     EXPECT_TRUE(saw_alarm);
     // And it is protected in the spool (never dropped, §11).
-    h.core->drain_northbound(100);
-    bool saw_alarm_north = false;
-    for (const auto& kv : hq.received)
-        if (kv.first == "alarm") saw_alarm_north = true;
-    EXPECT_TRUE(saw_alarm_north);
+    EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_alarm_event(); }), 1);
 }
 
 /// @brief A signed HQ push applies only after Ed25519 verification (§9).

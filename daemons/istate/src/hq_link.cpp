@@ -135,6 +135,7 @@ struct HqLink::Session
     std::unique_ptr<grpc::ClientReaderWriter<agent::AgentFrame, agent::ServerFrame>> stream; ///< The stream.
     // Guarded by the link's mu_.
     bool greeted = false;                                   ///< HQ acked the first heartbeat.
+    Clock::time_point greeted_at;                           ///< When.
     bool ended = false;                                     ///< Reading or writing failed.
     std::deque<agent::AgentFrame> live;                     ///< Not durable, sent first.
     std::deque<std::pair<uint64_t, size_t>> in_flight;      ///< Sent durable frames: seq and size.
@@ -540,7 +541,7 @@ void HqLink::run()
             state_ = f.kind == Failure::Kind::Rejected ? "rejected" : "offline";
             const char* prefix = f.kind == Failure::Kind::Clock ? "clock: " : f.kind == Failure::Kind::Tls ? "tls: " : "";
             last_error_ = prefix + f.text;
-            if (f.was_online) backoff.reset();
+            if (f.stable) backoff.reset();
             delay = f.kind == Failure::Kind::Rejected ? d_.timing.rejected_retry_s : backoff.next();
             if (logged != last_error_ || f.was_online) d_.log.warning("istate", "HQ link down: " + last_error_);
             logged = last_error_;
@@ -592,17 +593,24 @@ HqLink::Failure HqLink::run_session(const Stored& st)
         s.number = ++sessions_;
         if (!running_ || !paired_) s.ctx.TryCancel();
     }
+    const std::string epoch = d_.outbox.spool().epoch(); // a reset restarts the numbering
     std::thread reader([&] { read_loop(s); });
     std::thread writer([&] { write_loop(s); });
     std::string gave_up;
     {
         // This thread only watches: a dead network leaves both others blocked.
+        const HqSpool& spool = d_.outbox.spool();
         std::unique_lock<std::mutex> lk(mu_);
         while (!s.ended)
         {
             cv_.wait_for(lk, std::chrono::seconds(1));
             const auto now = Clock::now();
             const auto silence = seconds(s.greeted ? std::max(d_.timing.silence_timeout_s, 3 * s.heartbeat_s) : d_.timing.connect_timeout_s);
+            if (!s.ended && spool.epoch() != epoch)
+            {
+                gave_up = "the spool was started again";
+                break;
+            }
             if (s.ended || (now - s.heard < silence && (s.in_flight.empty() || now - s.progress < silence))) continue;
             gave_up = now - s.heard >= silence ? "HQ stopped answering" : "HQ stopped storing what the device sends";
             break;
@@ -619,6 +627,8 @@ HqLink::Failure HqLink::run_session(const Stored& st)
         session_ = nullptr;
         for (auto& kv : upload_urls_) kv.second.clear();
         f.was_online = s.greeted;
+        // An HQ that accepts and then drops us must not be redialled in a tight loop.
+        f.stable = s.greeted && Clock::now() - s.greeted_at >= seconds(d_.timing.stable_after_s);
     }
     cv_.notify_all();
     if (!gave_up.empty()) { f.text = gave_up; }
@@ -665,6 +675,7 @@ void HqLink::on_frame(Session& s, const agent::ServerFrame& f)
         }
         if (s.greeted) return;
         s.greeted = true;
+        s.greeted_at = s.heard;
         if (paired_)
         {
             state_ = "online";

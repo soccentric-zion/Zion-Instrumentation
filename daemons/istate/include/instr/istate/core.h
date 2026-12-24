@@ -32,6 +32,7 @@
 #include "instr/common/log.h"
 #include "instr/istate/config_backup.h"
 #include "instr/istate/config_service.h"
+#include "instr/istate/hq_outbox.h"
 #include "instr/istate/northbound.h"
 #include "instr/istate/orchestrator.h"
 #include <future>
@@ -63,6 +64,8 @@ struct IstateOptions
     double budget_ota = 512ull * 1024 * 1024;     ///< OTA staging budget.
     double budget_backup = 256ull * 1024 * 1024;  ///< Backup budget.
 };
+
+class HqClient; ///< forward (hq_client.h)
 
 /// @brief istate core: owns /pst, orchestration, northbound transport and policy.
 class IstateCore
@@ -123,16 +126,29 @@ class IstateCore
         return tail_fanout_;
     }
     /// @brief Northbound spool access.
-    /// @return The northbound spool.
-    NorthboundSpool& northbound_spool()
+    /// @return The outbox.
+    HqOutbox& outbox()
     {
-        return northbound_spool_;
+        return outbox_;
     }
-    /// @brief HQ session state machine access.
-    /// @return The HQ session.
-    HqSession& hq_session()
+    /// @brief The HQ side of istate.
+    /// @return The client, or nullptr while there is none.
+    HqClient* hq() const
     {
-        return hq_session_;
+        return hq_;
+    }
+    /// @brief How to tell whether HQ can be reached; network changes are judged by it.
+    /// @param f Returns true while online; must not call back into the core.
+    void set_hq_online_fn(std::function<bool()> f)
+    {
+        std::lock_guard<std::mutex> lk(relay_mu_);
+        hq_online_ = std::move(f);
+    }
+    /// @brief Register the HQ client; nullptr removes it.
+    /// @param hq The client (not owned).
+    void set_hq(HqClient* hq)
+    {
+        hq_ = hq;
     }
     /// @brief Config service access.
     /// @return The config service.
@@ -240,12 +256,6 @@ class IstateCore
     /// @param ack Ack frame.
     void on_spoke_ack(const std::string& daemon, const common::Ack& ack);
 
-    /// @brief Install the HQ send hook (implemented in hubs.cpp against the HqPeer stub).
-    /// @param f HQ send hook (type, json) → bool.
-    void set_hq_send(std::function<bool(const std::string& type, const std::string& json)> f)
-    {
-        hq_send_ = std::move(f);
-    }
     /// @brief Wiring: forward hub messages to a spoke's session (per-daemon sessions register themselves with the core).
     using RelayFn = std::function<bool(const std::string& daemon, const transport::GenericHubMsg&)>;
     /// @brief Install the hub-message relay into spoke sessions.
@@ -272,18 +282,6 @@ class IstateCore
     {
         return enrollment_secret_;
     }
-    /// @brief Apply or release HQ backpressure.
-    /// @param pause True to pause; false to resume draining.
-    void set_hq_backpressure(bool pause);
-    /// @brief True while HQ asked us to pause.
-    bool hq_backpressured() const
-    {
-        return hq_backpressured_;
-    }
-    /// @brief Drain the northbound spool toward HQ (called when connected).
-    /// @param max_batch Maximum records this drain.
-    /// @return The drain report.
-    NorthboundSpool::DrainReport drain_northbound(size_t max_batch = 50);
 
     /// @brief A spoke completed (or failed) the registration handshake (§3.1).
     ///
@@ -436,13 +434,6 @@ class IstateCore
         return observed_clean_shutdown_;
     }
 
-    /// @brief Queue a timeline event into the northbound spool.
-    /// @param payload_json Timeline event payload.
-    void push_event_to_spool(const std::string& payload_json)
-    {
-        northbound_spool_.enqueue(SpoolPriority::Event, payload_json, ts_.mono_ns());
-    }
-
   private:
     /// @brief Report what became of a change, and push the previous config when it was undone.
     void change_event(const ConfigService::ChangeEvent& ev);
@@ -463,8 +454,9 @@ class IstateCore
     Orchestrator orchestrator_;        ///< Spoke lifecycle.
     EventTimeline timeline_;           ///< Ordered event stream.
     TailFanout tail_fanout_;           ///< Live tail subscribers.
-    NorthboundSpool northbound_spool_;    ///< Queue toward HQ.
-    HqSession hq_session_;             ///< HQ session state machine.
+    HqOutbox outbox_;                  ///< Queue toward HQ.
+    std::atomic<HqClient*> hq_{nullptr};   ///< HQ side; set by its constructor.
+    std::function<bool()> hq_online_;  ///< Guarded by relay_mu_.
     ConfigService config_service_;     ///< Config get/set/verify.
     AuditLog audit_;                   ///< Audit trail.
     TimeReconciler reconciler_;        ///< Wall-clock reconciliation.
@@ -478,8 +470,6 @@ class IstateCore
     std::map<uint64_t, std::shared_ptr<PendingRelay>> pending_relays_;   ///< In-flight command relays.
     std::mutex relay_mu_;              ///< Guards pending_relays_.
     uint64_t next_relay_id_ = 1;       ///< Relay id generator.
-    std::atomic<bool> hq_backpressured_{false};   ///< HQ backpressure flag.
-    std::function<bool(const std::string&, const std::string&)> hq_send_;   ///< HQ send hook.
     std::string enrollment_secret_;    ///< Factory-provisioned secret.
     std::vector<std::string> capabilities_;       ///< Board capability manifest.
     ///< Conditions found during boot, before the Alarms daemon has attached.

@@ -23,6 +23,8 @@
 
 #include "instr/istate/core.h"
 
+#include "instr/istate/hq_client.h"
+
 #include "instr/networkd/settings.h"
 
 #include "instr/alarms_gen.h"
@@ -40,17 +42,8 @@ namespace istate
 
 /// @brief Construct the core and all subsystems.
 IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform& plat, TimeSource& ts, Logger& log)
-    : opts_(std::move(opts)), fs_(fs), plat_(plat), ts_(ts), log_(log), budgets_(fs, opts_.pst_root), pst_(fs, opts_.pst_root, budgets_), provisioner_(pst_, plat, fs), orchestrator_(plat, ts), timeline_(5000), northbound_spool_(
-                                                                                                                                                                                                                      fs,
-                                                                                                                                                                                                                      [&] {
-                                                                                                                                                                                                                          SpoolConfig c;
-                                                                                                                                                                                                                          c.dir = opts_.pst_root + "/state/istate/spool";
-                                                                                                                                                                                                                          c.max_bytes = opts_.spool_max_bytes;
-                                                                                                                                                                                                                          c.segment_bytes = 4 * 1024 * 1024;
-                                                                                                                                                                                                                          return c;
-                                                                                                                                                                                                                      }(),
-                                                                                                                                                                                                                      &budgets_),
-      config_service_(pst_, fs), audit_(fs, opts_.pst_root + "/state/istate/audit.log", 2000), reconciler_(ts)
+    : opts_(std::move(opts)), fs_(fs), plat_(plat), ts_(ts), log_(log), budgets_(fs, opts_.pst_root), pst_(fs, opts_.pst_root, budgets_), provisioner_(pst_, plat, fs), orchestrator_(plat, ts), timeline_(5000),
+      outbox_(fs, ts, log, HqSpoolConfig{opts_.pst_root + "/state/istate/hq-spool", opts_.spool_max_bytes, 256 * 1024}), config_service_(pst_, fs), audit_(fs, opts_.pst_root + "/state/istate/audit.log", 2000), reconciler_(ts)
 {
     budgets_.set_budget("spool", uint64_t(opts_.budget_spool));
     budgets_.set_budget("logs", uint64_t(opts_.budget_logs));
@@ -65,11 +58,25 @@ IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform&
     // An interrupted restore first: if it holds network settings on trial, the
     // guard then puts the previous ones back.
     auto restored = config_backup_.finish_pending();
-    if (!restored.ok()) log_.critical("istate", "an interrupted restore could not be finished: " + restored.error.str());
-    else if (*restored) log_.warning("istate", "finished a configuration restore that a restart had interrupted");
+    if (!restored.ok())
+        log_.critical("istate", "an interrupted restore could not be finished: " + restored.error.str());
+    else if (*restored)
+        log_.warning("istate", "finished a configuration restore that a restart had interrupted");
     undone_at_start_ = config_service_.guard_changes("networkd", networkd::settings::can_cut_connectivity, ts_, [this] {
-        const HqSession::State s = hq_session_.state();
-        return s != HqSession::State::Disconnected && s != HqSession::State::Backoff;
+        std::lock_guard<std::mutex> lk(relay_mu_);
+        return hq_online_ && hq_online_();
+    });
+    // Before any spoke connects: a fault reported early must not be lost.
+    (void)outbox_.open();
+    timeline_.set_listener([this](const TimelineRecord& ev) {
+        // Alarms and faults go to HQ as frames of their own.
+        if (ev.kind != "alarm" && ev.kind != "fault") outbox_.event(ev.kind, ev.actor, ev.detail_json);
+    });
+    outbox_.set_degraded_units([this] { return orchestrator_.degraded_units(); });
+    outbox_.set_on_overflow([this](bool lost, uint64_t frames) {
+        if (lost) { raise_alarm(INSTR_ALARM_ISTATE_SPOOL_PROTECTED_FULL, "the HQ spool is full: the oldest faults, alarms and events are being lost"); }
+        else { clear_alarm(INSTR_ALARM_ISTATE_SPOOL_PROTECTED_FULL); }
+        (void)frames;
     });
 }
 
@@ -96,7 +103,6 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         log_.warning("istate", "previous shutdown was not clean");
         timeline_.append("boot", "istate", "{\"unclean_shutdown\":true}", ts_);
         pending_alarms_.push_back({INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN, "previous shutdown left no clean-shutdown marker"});
-        northbound_spool_.enqueue(SpoolPriority::Event, "{\"kind\":\"unclean_shutdown\"}", ts_.mono_ns());
     }
     // Clear it for this run: a crash now leaves no marker for the next boot.
     fs_.remove(clean_shutdown_marker_path(), false);
@@ -124,28 +130,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
 
     // 3. Load persisted schemas for config validation (registered by wiring).
     // 4. Provisioning state machine (§6.2).
-    auto enrolled = provisioner_.run_first_boot([this](const DeviceIdentity& id) {
-        // HQ enrollment round-trip: over the tunnel when available; without the
-        // tunnel the device stays operational and enrollment retries (R10).
-        if (hq_send_)
-        {
-            JValue req = JValue::object();
-            req.set("identity", JValue(id.hostname));
-            req.set("pubkey", JValue(id.pubkey_b64()));
-            req.set("factory_sig", JValue(id.factory_sig));
-            // Synchronous enrollment via the HQ session is wired in production; the
-            // simulated HQ responds through the same callback.
-            if (hq_send_("enroll", req.dump()))
-            {
-                TunnelConfig t;
-                t.hq_endpoint = "hq:51820";
-                t.valid = true;
-                return Result<TunnelConfig>::good(t);
-            }
-            return Result<TunnelConfig>::fail(Errc::Unavailable, "HQ unreachable for enrollment", "enroll");
-        }
-        return Result<TunnelConfig>::fail(Errc::Unavailable, "no HQ transport wired", "enroll");
-    });
+    auto enrolled = provisioner_.run_first_boot([](const DeviceIdentity&) { return Result<TunnelConfig>::fail(Errc::Unavailable, "HQ pairing replaces enrollment", "enroll"); });
     if (enrolled.ok())
         log_.info("istate", "provisioning state: " + std::string(provisioner_.state_name(provisioner_.state())));
     else
@@ -166,11 +151,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     orchestrator_.declare_spokes(startup_order());
     orchestrator_.start_all();
 
-    // 6. Open the northbound spool; HQ session is last and never a precondition.
-    Error se = northbound_spool_.open();
-    if (!se.ok()) log_.error("istate", "northbound spool failed: " + se.str());
-
-    // 7. The daemons istate's watchdog keep-alive depends on (see main.cpp).
+    // 6. The daemons istate's watchdog keep-alive depends on (see main.cpp).
     orchestrator_.set_required({"faults", "monitord", "hardware", "networkd"});
 
     // Alarms observed during boot are raised now that the relay exists. They
@@ -204,7 +185,6 @@ void IstateCore::migrate_config(const std::map<std::string, std::string>& defaul
     for (const auto& a : added) keys.push(JValue(a));
     ev.set("added_keys", keys);
     timeline_.append("config", "istate", ev.dump(), ts_);
-    northbound_spool_.enqueue(SpoolPriority::Event, ev.dump(), ts_.mono_ns());
     audit_.append("istate", "update", "config_migration", ev.dump(), ts_);
 }
 
@@ -308,8 +288,10 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
             // A spoke that refused its configuration is running on the previous
             // one: say so loudly rather than assuming the push landed (§9).
             log_.error("istate", "config rejected by " + msg.daemon + ": " + st.reason);
-            timeline_.append("config", msg.daemon, "{\"config_rejected\":true,\"reason\":\"" + st.reason + "\"}", ts_);
-            northbound_spool_.enqueue(SpoolPriority::Event, "{\"kind\":\"config_rejected\",\"daemon\":\"" + msg.daemon + "\"}", ts_.mono_ns());
+            JValue detail = JValue::object();
+            detail.set("config_rejected", JValue(true));
+            detail.set("reason", JValue(st.reason));
+            timeline_.append("config", msg.daemon, detail.dump(), ts_);
         }
         return;
     }
@@ -323,20 +305,19 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
         relay.relay.set_payload_json(msg.payload_json);
         relay.relay.mutable_ts()->CopyFrom(msg.ts);
         if (relay_to_spoke_) relay_to_spoke_("telemetry", relay);
-        // Also spool a compact telemetry record northbound.
-        northbound_spool_.enqueue(SpoolPriority::Telemetry, msg.payload_json, msg.ts.mono_ns());
+        // HQ gets the aggregates telemetry makes of these, see "batch".
     }
     else if (msg.type == "fault")
     {
         // Faults are protected: never dropped (§11).
-        northbound_spool_.enqueue(SpoolPriority::Fault, msg.payload_json, msg.ts.mono_ns());
+        outbox_.fault(msg.payload_json, msg.ts.mono_ns());
         timeline_.append("fault", msg.daemon, msg.payload_json, ts_);
     }
     else if (msg.type == "alarm")
     {
         // Alarm state changes go to istate directly as events (§7.6) — protected
         // class, never delayed by batching.
-        northbound_spool_.enqueue(SpoolPriority::Alarm, msg.payload_json, msg.ts.mono_ns());
+        outbox_.alarm(msg.payload_json, msg.ts.mono_ns());
         timeline_.append("alarm", msg.daemon, msg.payload_json, ts_);
         // Snapshot-on-fault requests trigger a bounded diagnostic capture via
         // LogManager (evidence at the moment it matters).
@@ -356,36 +337,17 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
     }
     else if (msg.type == "tail_line")
     {
-        // Live tail fanout to HQ and Configuration (§7.1).
+        // Live tail fanout to Configuration (§7.1).
         tail_fanout_.publish(msg.payload_json);
-        northbound_spool_.enqueue(SpoolPriority::LogRef, msg.payload_json, msg.ts.mono_ns());
     }
-    else if (msg.type == "bundle")
-    {
-        // Bulk transfer by handle: control path carries handle + metadata only.
-        northbound_spool_.enqueue(SpoolPriority::LogRef, msg.payload_json, msg.ts.mono_ns());
-    }
-    else if (msg.type == "ota_event")
-    {
-        timeline_.append("update", msg.daemon, msg.payload_json, ts_);
-        northbound_spool_.enqueue(SpoolPriority::Event, msg.payload_json, msg.ts.mono_ns());
-    }
-    else if (msg.type == "backup_event")
-    {
-        timeline_.append("backup", msg.daemon, msg.payload_json, ts_);
-        northbound_spool_.enqueue(SpoolPriority::Event, msg.payload_json, msg.ts.mono_ns());
-    }
-    else if (msg.type == "network_event")
-    {
-        timeline_.append("network", msg.daemon, msg.payload_json, ts_);
-        northbound_spool_.enqueue(SpoolPriority::Event, msg.payload_json, msg.ts.mono_ns());
-    }
-    else if (msg.type == "health_result") { northbound_spool_.enqueue(SpoolPriority::Telemetry, msg.payload_json, msg.ts.mono_ns()); }
+    else if (msg.type == "ota_event") { timeline_.append("update", msg.daemon, msg.payload_json, ts_); }
+    else if (msg.type == "backup_event") { timeline_.append("backup", msg.daemon, msg.payload_json, ts_); }
+    else if (msg.type == "network_event") { timeline_.append("network", msg.daemon, msg.payload_json, ts_); }
+    else if (msg.type == "health_result") { outbox_.hardware_health(msg.payload_json, msg.ts.mono_ns()); }
     else if (msg.type == "batch")
     {
-        // Telemetry batches: spool northbound (protected of drops: telemetry is
-        // the droppable class, §11).
-        northbound_spool_.enqueue(SpoolPriority::Telemetry, msg.payload_json, msg.ts.mono_ns());
+        // Telemetry is the class dropped first when the spool is full (§11).
+        outbox_.telemetry(msg.payload_json);
     }
 }
 
@@ -510,47 +472,6 @@ void IstateCore::on_spoke_ack(const std::string& daemon, const common::Ack& ack)
         r.json_data = ack.json_payload();
         pending->promise.set_value(r.envelope());
     }
-}
-
-/// @brief Drain the northbound spool toward HQ.
-/// @param max_batch Maximum records this drain.
-/// @return The drain report.
-NorthboundSpool::DrainReport IstateCore::drain_northbound(size_t max_batch)
-{
-    if (hq_backpressured_.load())
-    {
-        NorthboundSpool::DrainReport rep;
-        rep.paused = true;
-        return rep;
-    }
-    return northbound_spool_.drain(
-        [this](const DiskSpool::Entry& e) {
-            if (!hq_send_) return false;
-            const char* type = "event";
-            switch (e.priority)
-            {
-            case SpoolPriority::Telemetry: type = "telemetry"; break;
-            case SpoolPriority::LogRef: type = "log_ref"; break;
-            case SpoolPriority::Fault: type = "fault"; break;
-            case SpoolPriority::Alarm: type = "alarm"; break;
-            case SpoolPriority::Event: type = "event"; break;
-            }
-            return hq_send_(type, e.payload);
-        },
-        max_batch);
-}
-
-/// @brief Apply or release HQ backpressure.
-/// @param pause True to pause; false to resume draining.
-void IstateCore::set_hq_backpressure(bool pause)
-{
-    hq_backpressured_.store(pause);
-    if (pause)
-    {
-        hq_session_.on_backpressure(true);
-        log_.warning("istate", "HQ backpressure: northbound drain paused");
-    }
-    else { hq_session_.on_backpressure(false); }
 }
 
 /// @brief Record a registration handshake result.
@@ -706,7 +627,6 @@ void IstateCore::change_event(const ConfigService::ChangeEvent& ev)
     o.set("reason", JValue(ev.reason));
     log_.warning("istate", "network change " + ev.state + ": " + ev.reason);
     timeline_.append("config_change", "istate", o.dump(), ts_);
-    push_event_to_spool(o.dump());
     if (ev.state == "reverted") (void)deliver_config("networkd");
 }
 
@@ -820,6 +740,9 @@ Result<bool> IstateCore::system_reset(const std::string& actor)
     if (default_provider_) defaults = default_provider_();
     config_service_.drop_pending_change();
     Error e = pst_.system_reset(defaults);
+    // The spool's files went with state/; the pairing stays.
+    Error spool = outbox_.reset();
+    if (!spool.ok()) log_.error("istate", "the HQ spool could not be started again: " + spool.str());
     if (!e.ok()) return Result<bool>::fail(e);
     audit_.append(actor, "configuration-ui", "reset", "{\"type\":\"system\"}", ts_);
     audit_.persist();

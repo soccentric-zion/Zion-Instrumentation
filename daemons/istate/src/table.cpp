@@ -23,6 +23,8 @@
 
 #include "instr/istate/table.h"
 
+#include "instr/istate/hq_client.h"
+
 #include <future>
 
 namespace instr
@@ -41,8 +43,8 @@ CommandTable build_istate_table(IstateCore* core)
                JValue o = JValue::object();
                o.set("provisioning", JValue(core->provisioner().state_name(core->provisioner().state())));
                o.set("hostname", JValue(core->provisioner().identity().hostname));
-               o.set("spool_records", JValue(double(core->northbound_spool().size())));
-               o.set("hq_state", JValue(HqSession::state_name(core->hq_session().state())));
+               o.set("spool_records", JValue(double(core->outbox().spool().pending())));
+               o.set("hq_state", JValue(core->hq() ? core->hq()->status().state : std::string("starting")));
                o.set("degraded", JValue(core->orchestrator().degraded()));
                o.set("timeline_events", JValue(double(core->timeline().size())));
                return CommandResult::good(o.dump());
@@ -109,20 +111,13 @@ CommandTable build_istate_table(IstateCore* core)
            }});
     t.add({"budgets", "per-consumer storage budget status", {}, [core](const std::string&) { return CommandResult::good(core->budgets_json()); }});
     t.add({"spool-stats", "northbound spool statistics", {}, [core](const std::string&) {
-               const auto& s = core->northbound_spool().stats();
+               const auto dropped = core->outbox().spool().dropped();
                JValue o = JValue::object();
-               o.set("count", JValue(double(core->northbound_spool().size())));
-               o.set("dropped_telemetry", JValue(double(s.dropped_telemetry)));
-               o.set("dropped_logref", JValue(double(s.dropped_logref)));
-               o.set("dropped_event", JValue(double(s.dropped_event)));
-               o.set("refused_protected", JValue(double(s.refused_protected)));
-               return CommandResult::good(o.dump());
-           }});
-    t.add({"drain", "drain the northbound spool toward HQ now", {}, [core](const std::string&) {
-               auto rep = core->drain_northbound();
-               JValue o = JValue::object();
-               o.set("sent", JValue(double(rep.sent)));
-               o.set("paused", JValue(rep.paused));
+               o.set("count", JValue(double(core->outbox().spool().pending())));
+               o.set("bytes", JValue(double(core->outbox().spool().bytes())));
+               o.set("last_seq", JValue(double(core->outbox().spool().last_seq())));
+               o.set("acked_seq", JValue(double(core->outbox().spool().acked_seq())));
+               for (size_t i = 0; i < kSpoolClasses; ++i) o.set(std::string("dropped_") + spool_class_name(SpoolClass(i)), JValue(double(dropped[i])));
                return CommandResult::good(o.dump());
            }});
     t.add({"audit", "audit trail (who changed what, when, from where)", {}, [core](const std::string&) {

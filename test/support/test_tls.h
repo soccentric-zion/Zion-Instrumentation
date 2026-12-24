@@ -252,6 +252,12 @@ class HttpsServer
         }
         if (method == "PUT")
         {
+            // Like a presigned address, which does not cover this header.
+            if (!header("Content-Type").empty())
+            {
+                send(ssl, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
             const size_t want = std::stoul(header("Content-Length"));
             std::string body = in.substr(head + 4);
             while (body.size() < want)

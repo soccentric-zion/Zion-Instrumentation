@@ -25,6 +25,11 @@
       "type": "string",
       "description": "Anti-rollback floor (\u00a77.9)."
     },
+    "bandwidth_limit_bytes_per_s": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Speed limit for downloads ordered by HQ. 0 = none."
+    },
     "maintenance_windows": {
       "type": "array",
       "description": "When updates ordered by HQ may be installed (UTC). Empty = any time. An operator's install is never held back.",

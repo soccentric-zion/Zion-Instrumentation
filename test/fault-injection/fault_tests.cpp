@@ -308,14 +308,15 @@ TEST(FaultNetwork, TunnelLossGuardRevertsChange)
         f.core->on_spoke_msg(ack);
         return true;
     });
-    f.core->hq_session().on_connected();
+    bool hq_online = true;
+    f.core->set_hq_online_fn([&] { return hq_online; });
     ASSERT_TRUE(f.core->config_service().set("networkd", "firewall: {rules: [{action: deny, protocol: udp}]}\n", Origin::Hq, false).ok);
     f.core->config_changed("networkd");
     f.ts.mono += 1'000'000'000ull;
     f.core->tick_changes();
     ASSERT_EQ(applier.applied().size(), 1u);
     EXPECT_EQ(applier.applied()[0].rules.size(), 1u);
-    f.core->hq_session().on_disconnected(); // the change killed the tunnel
+    hq_online = false; // the change killed the tunnel
     f.ts.mono += 61'000'000'000ull;
     f.core->tick_changes();
     ASSERT_EQ(applier.applied().size(), 2u); // the change, then the previous settings

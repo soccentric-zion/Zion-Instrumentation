@@ -124,7 +124,9 @@ gtest_discover_tests(integration_application)
 # ---- istate ↔ HQ session (§3.4, §11): reconnect pacing against an absent,
 # a flapping and a healthy HQ ----
 add_executable(integration_hq_session integration/hq_session.cpp)
-target_link_libraries(integration_hq_session PRIVATE instr_istate_lib)
+target_link_libraries(integration_hq_session PRIVATE instr_istate_lib instr_backup_lib instr_faults_lib instr_telemetry_lib)
+target_include_directories(integration_hq_session PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(integration_hq_session PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_hq_session)
 
 # ---- fault injection (§12): storage errors, link loss, hangs, corrupt

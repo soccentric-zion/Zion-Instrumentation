@@ -77,6 +77,10 @@ class HqOutbox
     /// @param f Callback.
     void set_on_overflow(std::function<void(bool lost, uint64_t frames)> f);
 
+    /// @brief Where the names of degraded units in a health report come from.
+    /// @param f Returns the names; called while a batch is handled.
+    void set_degraded_units(std::function<std::vector<std::string>()> f);
+
     /// @brief A telemetry batch as the hub decoded it: {"samples":[…],"health":{…}}.
     /// @param payload_json The batch.
     void telemetry(const std::string& payload_json);
@@ -155,6 +159,7 @@ class HqOutbox
     std::optional<zionhq::agent::HealthReport> health_; ///< Not sent yet.
     std::function<void()> wake_;                        ///< New frame callback.
     std::function<void(bool, uint64_t)> on_overflow_;   ///< Loss callback.
+    std::function<std::vector<std::string>()> degraded_units_;   ///< For health reports.
 };
 
 } // namespace istate

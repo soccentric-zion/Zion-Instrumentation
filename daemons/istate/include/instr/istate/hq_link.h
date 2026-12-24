@@ -68,6 +68,7 @@ struct HqLinkTiming
     double connect_timeout_s = 20;   ///< TCP and TLS set-up, and again for the first answer.
     double backoff_base_s = 2;       ///< First reconnect delay.
     double backoff_max_s = 60;       ///< Reconnect delay cap.
+    double stable_after_s = 10;      ///< A session shorter than this does not start the backoff over.
     double rejected_retry_s = 300;   ///< Reconnect delay after HQ refused the credential.
     double silence_timeout_s = 90;   ///< Reconnect when HQ says nothing, or does not ack a frame, for this long.
 };
@@ -190,6 +191,7 @@ class HqLink
         Kind kind = Kind::Unreachable; ///< Cause.
         std::string text;              ///< Details.
         bool was_online = false;       ///< The session had been established.
+        bool stable = false;           ///< …and lasted.
     };
     struct Session;
 

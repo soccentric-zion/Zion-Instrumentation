@@ -80,6 +80,13 @@ class EventTimeline
         std::lock_guard<std::mutex> lk(mu_);
         return events_;
     }
+    /// @brief Called with every new record, outside the lock.
+    /// @param f Callback.
+    void set_listener(std::function<void(const TimelineRecord&)> f)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        listener_ = std::move(f);
+    }
     /// @brief Events with sequence greater than @p seq.
     /// @param seq Sequence to query after.
     /// @return Events with sequence greater than @p seq.
@@ -92,7 +99,8 @@ class EventTimeline
     }
 
   private:
-    mutable std::mutex mu_;               ///< Guards everything below: hub, console and main threads append.
+    mutable std::mutex mu_;               ///< Spokes, the UI and HQ append from their own threads.
+    std::function<void(const TimelineRecord&)> listener_;   ///< New record callback.
     std::deque<TimelineRecord> events_;   ///< Retained events, oldest first.
     size_t max_events_;                   ///< Event bound.
     uint64_t next_seq_ = 1;               ///< Next sequence number.

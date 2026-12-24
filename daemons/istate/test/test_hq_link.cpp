@@ -522,3 +522,32 @@ TEST_F(HqLinkTest, CommandsUploadUrlsHealthAndTime)
     d.link->stop();
     EXPECT_FALSE(d.link->request_upload_url({}, 0.1, {}).ok());
 }
+
+TEST_F(HqLinkTest, FlappingHqIsNotHammered)
+{
+    HqLinkTiming t; // as on a device
+    Device d(dir.path, t);
+    pair(d);
+    ASSERT_TRUE(d.wait_state("online"));
+    {
+        std::lock_guard<std::mutex> lk(hq.mu);
+        hq.connections = 0;
+        hq.drop_when_greeted = true;
+    }
+    hq.stop();
+    hq.start();
+    std::this_thread::sleep_for(std::chrono::seconds(8));
+    std::lock_guard<std::mutex> lk(hq.mu);
+    EXPECT_GE(hq.connections, 1);
+    EXPECT_LE(hq.connections, 3); // after 2, 4 and 8 s
+}
+
+TEST_F(HqLinkTest, StopsPromptly)
+{
+    Device d(dir.path);
+    pair(d);
+    ASSERT_TRUE(d.wait_state("online"));
+    const auto t0 = std::chrono::steady_clock::now();
+    d.link->stop();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(3));
+}

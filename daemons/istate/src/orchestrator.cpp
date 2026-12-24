@@ -365,6 +365,17 @@ bool Orchestrator::degraded() const
     return false;
 }
 
+/// @brief Names of the spokes that make degraded() true.
+/// @return The names.
+std::vector<std::string> Orchestrator::degraded_units() const
+{
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::vector<std::string> out;
+    for (const auto& kv : spokes_)
+        if (kv.second.state == SpokeState::Degraded || kv.second.state == SpokeState::Hung || kv.second.state == SpokeState::Stopped) out.push_back(kv.first);
+    return out;
+}
+
 /// @brief Render the fleet status as JSON.
 /// @return The fleet status as JSON.
 std::string Orchestrator::status_json() const

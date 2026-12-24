@@ -284,8 +284,22 @@ TEST(Topology, SamplesStreamFromMonitordToIstate)
     // §3.1: streaming where the data is a stream. The sampler runs on its own
     // interval and the frames arrive at the hub.
     ASSERT_TRUE(wait_for([&] { return t.mon->frames_enqueued() > 0; }, 8000));
-    // They land in the northbound spool as telemetry (§7.1).
-    EXPECT_TRUE(wait_for([&] { return t.core->northbound_spool().size() > 0; }, 8000));
+    // telemetry aggregates them, and the batch waits for HQ as telemetry (§7.1).
+    t.core->outbox().set_paired(true);
+    t.start_telemetry();
+    PeriodicWorker flusher("telemetry-flush", 0.2, [&] {
+        t.tel_core->flush();
+        t.tel->send_unsent();
+    });
+    flusher.start();
+    EXPECT_TRUE(wait_for(
+        [&] {
+            for (const auto& o : t.core->outbox().read(0, 1000, 1'000'000))
+                if (o.frame.telemetry_batch().samples_size() > 0) return true;
+            return false;
+        },
+        8000));
+    flusher.stop();
 }
 
 /// @brief The liveness ping/pong works over the real channel (§3.1).

@@ -309,12 +309,12 @@ TEST(ChangeGuard, HqDecidesForItsOwnChanges)
         for (bool after : {true, false})
         {
             Device d;
-            if (before) d.core->hq_session().on_connected();
+            bool online = before;
+            d.core->set_hq_online_fn([&] { return online; });
             ASSERT_TRUE(d.set(kStatic, Origin::Hq).ok);
             d.pass(1);
             d.ack();
-            if (after) { d.core->hq_session().on_connected(); }
-            else { d.core->hq_session().on_disconnected(); }
+            online = after;
             d.pass(31);
             EXPECT_EQ(d.is_static(), after || !before) << before << after;
             EXPECT_TRUE(d.core->config_service().pending_change().empty());
@@ -374,7 +374,7 @@ TEST(ChangeGuard, SurvivesConcurrentCallers)
                 core.timeline().append("config_change", "op", "{}", ts); // as SetConfig does
                 core.audit().append("op", "configuration-ui", "config_set", "{}", ts);
                 core.audit().persist();
-                core.push_event_to_spool("{}");
+                core.outbox().event("test", "test", "{}");
             }
         });
         threads.emplace_back([&] {
@@ -395,8 +395,8 @@ TEST(ChangeGuard, SurvivesConcurrentCallers)
                 (void)core.timeline().since(0);
                 (void)core.audit().entries();
                 (void)core.budgets_json();
-                (void)core.northbound_spool().size();
-                core.push_event_to_spool("{}");
+                (void)core.outbox().spool().pending();
+                core.outbox().event("test", "test", "{}");
                 core.audit().append("a", "b", "c", "{}", ts);
             }
         });

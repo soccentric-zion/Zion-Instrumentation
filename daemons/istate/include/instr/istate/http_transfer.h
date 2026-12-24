@@ -44,6 +44,7 @@ struct TransferOptions
     double backoff_max_s = 60.0;       ///< Retry delay cap.
     long connect_timeout_s = 20;       ///< TCP and TLS set-up limit.
     long stall_timeout_s = 60;         ///< Give up a try when no data moves for this long.
+    int64_t max_download_bytes_per_s = 0; ///< Download speed limit; 0 = none.
 };
 
 /// @brief One file to fetch.

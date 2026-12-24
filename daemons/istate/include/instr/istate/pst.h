@@ -89,6 +89,7 @@ class BudgetManager
     /// @param limit_bytes Hard cap in bytes.
     void set_budget(const std::string& consumer, uint64_t limit_bytes)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         budgets_[consumer] = Budget{consumer, limit_bytes};
     }
     /// @brief Reserve bytes for a consumer; fails loudly when over budget.
@@ -124,16 +125,17 @@ class BudgetManager
     std::vector<std::string> over_limit() const;
     /// @brief All configured budgets.
     /// @return All configured budgets.
-    const std::map<std::string, Budget>& budgets() const
+    std::map<std::string, Budget> budgets() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return budgets_;
     }
 
   private:
+    mutable std::mutex mu_;                   ///< Guards the maps: spokes report usage from their own threads.
     IFileSystem& fs_;                        ///< Storage backend.
     std::string root_;                       ///< /pst root.
     std::map<std::string, Budget> budgets_;   ///< Configured budgets.
-    mutable std::mutex mu_;                  ///< Guards usage_; the budgets are set before any thread starts.
     std::map<std::string, uint64_t> usage_;   ///< Recorded usage per consumer.
 };
 

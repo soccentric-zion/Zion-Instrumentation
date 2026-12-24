@@ -26,6 +26,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 
+#include <chrono>
 #include <fstream>
 #include <sstream>
 
@@ -103,6 +104,18 @@ TEST_F(Transfer, DownloadsPrivatelyAndReportsProgress)
     ASSERT_EQ(::stat((dir + "/out").c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
     EXPECT_FALSE(exists(dir + "/out.part"));
+}
+
+/// @brief 300 kB at 200 kB/s cannot take less than a second.
+TEST_F(Transfer, KeepsToTheSpeedLimit)
+{
+    TransferOptions o;
+    o.ca_pem = ca.pem();
+    o.max_download_bytes_per_s = 200000;
+    const auto start = std::chrono::steady_clock::now();
+    const Error e = HttpTransfer(o).download(request());
+    ASSERT_TRUE(e.ok()) << e.str();
+    EXPECT_GT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(900));
 }
 
 TEST_F(Transfer, ResumesAfterADroppedConnection)

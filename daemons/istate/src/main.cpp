@@ -35,6 +35,7 @@
 #include "instr/ctrl/ctrl.h"
 #include "instr/istate/core.h"
 #include "instr/istate/table.h"
+#include "instr/istate/hq_client.h"
 #include "instr/istate/hubs.h"
 #include "instr/platform/descriptors.h"
 #include "instr/platform/factory.h"
@@ -139,7 +140,13 @@ int main(int argc, char** argv)
 
     // Before the sockets open: a spoke that registers finds a declared fleet
     // and a mounted /pst.
+    instr::istate::HqClient::Options hq_opts;
+    hq_opts.os_release = root + "/etc/os-release";
+    instr::istate::HqClient hq(core, hq_opts);
+
     core.boot(defaults);
+    // Last in the startup order, never a precondition (§7.1).
+    hq.start();
 
     std::vector<std::unique_ptr<grpc::Service>> services;
     auto server = instr::istate::build_hub_server(core, run_dir, &services);
@@ -148,12 +155,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "istate: gRPC server failed to start\n");
         return 1;
     }
-
-    // HQ session: last in the startup order, never a precondition (§7.1).
-    std::string hq_target = "unix:" + run_dir + "/hq.sock";
-    if (const char* env = ::getenv("INSTR_HQ_TARGET")) hq_target = env;
-    instr::istate::HqClient hq(core, log, hq_target);
-    hq.start();
 
     instr::sd_notify_ready();
 
@@ -199,6 +200,7 @@ int main(int argc, char** argv)
                 else { log.error("istate", "a required daemon is down; watchdog keep-alive suspended"); }
             }
             core.tick_changes();
+            core.budgets().record_usage("spool", core.outbox().spool().bytes());
 
             // §6: "an alarm raised before the limit". A log line is not an alarm —
             // nobody is watching the journal on a fielded device, and the whole

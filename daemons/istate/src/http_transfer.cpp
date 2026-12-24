@@ -315,6 +315,7 @@ Error HttpTransfer::download(const DownloadRequest& req, const Progress& progres
             if (!h) return Error::make(Errc::Internal, "libcurl unavailable", "download");
             curl_easy_setopt(h.get(), CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(h.get(), CURLOPT_MAXREDIRS, 3L);
+            if (opts_.max_download_bytes_per_s > 0) curl_easy_setopt(h.get(), CURLOPT_MAX_RECV_SPEED_LARGE, curl_off_t(opts_.max_download_bytes_per_s));
             curl_easy_setopt(h.get(), CURLOPT_WRITEFUNCTION, on_body);
             curl_easy_setopt(h.get(), CURLOPT_WRITEDATA, &a);
             // A range header rather than RESUME_FROM: libcurl treats a server
@@ -400,7 +401,8 @@ Error HttpTransfer::upload(const std::string& url, const std::string& path, cons
         a.progress = &progress;
         CurlHandle h = make_handle(opts_, url, &a, errbuf);
         if (!h) return Error::make(Errc::Internal, "libcurl unavailable", "upload");
-        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(curl_slist_append(nullptr, "Expect:"), &curl_slist_free_all);
+        // Presigned addresses cover the headers: storage refuses one it was not told of.
+        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(curl_slist_append(curl_slist_append(nullptr, "Expect:"), "Content-Type:"), &curl_slist_free_all);
         curl_easy_setopt(h.get(), CURLOPT_HTTPHEADER, headers.get());
         curl_easy_setopt(h.get(), CURLOPT_UPLOAD, 1L);
         curl_easy_setopt(h.get(), CURLOPT_INFILESIZE_LARGE, curl_off_t(st.st_size));

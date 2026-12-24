@@ -40,9 +40,7 @@ namespace istate
 /// @param ts Clock for stamping.
 void EventTimeline::append(const std::string& kind, const std::string& actor, const std::string& detail_json, TimeSource& ts)
 {
-    std::lock_guard<std::mutex> lk(mu_);
     TimelineRecord ev;
-    ev.seq = next_seq_++;
     ev.ts.mono_ns = ts.mono_ns();
     ev.ts.boot_id = ts.boot_id();
     ev.ts.wall_ns = ts.wall_ns();
@@ -51,8 +49,15 @@ void EventTimeline::append(const std::string& kind, const std::string& actor, co
     ev.kind = kind;
     ev.actor = actor;
     ev.detail_json = detail_json;
-    events_.push_back(ev);
-    while (events_.size() > max_events_) events_.pop_front();
+    std::function<void(const TimelineRecord&)> listener;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        ev.seq = next_seq_++;
+        events_.push_back(ev);
+        while (events_.size() > max_events_) events_.pop_front();
+        listener = listener_;
+    }
+    if (listener) listener(ev);
 }
 
 /// @brief Events after a sequence number.

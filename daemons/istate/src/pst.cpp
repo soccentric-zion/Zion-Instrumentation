@@ -44,7 +44,7 @@ const std::map<std::string, std::vector<std::string>> kKeptOnReset = {
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc)
 {
     static const std::map<std::string, std::vector<std::string>> retired = {
-        {"ota", {"swupdate_binary", "confirm_timeout_s", "tick_interval_s", "bandwidth_limit_bytes_per_s"}},
+        {"ota", {"swupdate_binary", "confirm_timeout_s", "tick_interval_s"}},
         {"backup", {"paths", "excludes", "destination", "local_dir"}},
     };
     auto it = retired.find(daemon);
@@ -60,8 +60,9 @@ void drop_retired_settings(const std::string& daemon, ConfigDocument* doc)
 /// @return True when allowed, or an error when over budget.
 Result<bool> BudgetManager::reserve(const std::string& consumer, uint64_t bytes)
 {
-    auto it = budgets_.find(consumer);
-    if (it == budgets_.end()) return Result<bool>::good(true); // no budget configured
+    const auto all = budgets();
+    auto it = all.find(consumer);
+    if (it == all.end()) return Result<bool>::good(true); // no budget configured
     uint64_t used = usage(consumer);
     if (used + bytes > it->second.limit_bytes) return Result<bool>::fail(Errc::BudgetExceeded, "budget exceeded for " + consumer + ": " + std::to_string(used + bytes) + " > " + std::to_string(it->second.limit_bytes), "BudgetManager::reserve");
     return Result<bool>::good(true);
@@ -72,7 +73,7 @@ Result<bool> BudgetManager::reserve(const std::string& consumer, uint64_t bytes)
 std::vector<std::string> BudgetManager::over_warning() const
 {
     std::vector<std::string> out;
-    for (const auto& kv : budgets_)
+    for (const auto& kv : budgets())
     {
         uint64_t used = usage(kv.first);
         if (kv.second.limit_bytes > 0 && double(used) >= double(kv.second.limit_bytes) * kv.second.alarm_at_pct) out.push_back(kv.first);
@@ -85,7 +86,7 @@ std::vector<std::string> BudgetManager::over_warning() const
 std::vector<std::string> BudgetManager::over_limit() const
 {
     std::vector<std::string> out;
-    for (const auto& kv : budgets_)
+    for (const auto& kv : budgets())
     {
         uint64_t used = usage(kv.first);
         if (kv.second.limit_bytes > 0 && used > kv.second.limit_bytes) out.push_back(kv.first);
