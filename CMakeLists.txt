@@ -69,7 +69,19 @@ foreach(P common istate networkd monitord hardware faults alarms logmanager tele
     DEPENDS "${PROTO_DIR}/${P}.proto" "${PROTO_DIR}/common.proto"
     COMMENT "protoc ${P}.proto")
 endforeach()
-add_library(instr_protos STATIC ${PROTO_SRCS})
+# HQ link (owner: Zion-HQ). Kept out of PROTO_FILES_ALL: it is another repo's
+# contract, held byte-identical and checked by tools/ci/check_agent_proto.sh.
+set(AGENT_PROTO "${PROTO_DIR}/zionhq/agent.proto")
+set(AGENT_PROTO_SRCS "${PROTO_GEN}/zionhq/agent.pb.cc" "${PROTO_GEN}/zionhq/agent.grpc.pb.cc")
+add_custom_command(
+  OUTPUT ${AGENT_PROTO_SRCS} "${PROTO_GEN}/zionhq/agent.pb.h" "${PROTO_GEN}/zionhq/agent.grpc.pb.h"
+  COMMAND protobuf::protoc
+  ARGS "--cpp_out=${PROTO_GEN}" "--grpc_out=${PROTO_GEN}"
+       "--plugin=protoc-gen-grpc=${GRPC_PLUGIN}"
+       "-I${PROTO_DIR}" "${AGENT_PROTO}"
+  DEPENDS "${AGENT_PROTO}"
+  COMMENT "protoc zionhq/agent.proto")
+add_library(instr_protos STATIC ${PROTO_SRCS} ${AGENT_PROTO_SRCS})
 target_include_directories(instr_protos PUBLIC "${PROTO_GEN}" "${PROTO_DIR}")
 target_link_libraries(instr_protos PUBLIC protobuf::libprotobuf)
 # protobuf 4.25's generated map-field code (TypeDefinedMapFieldBase, used by
@@ -204,7 +216,8 @@ include(CMakePackageConfigHelpers)
 
 set(INSTR_PROTO_INSTALL_DIR "${CMAKE_INSTALL_DATADIR}/instrumentation/proto")
 install(DIRECTORY "${PROTO_DIR}/" DESTINATION "${INSTR_PROTO_INSTALL_DIR}"
-        FILES_MATCHING PATTERN "*.proto")
+        FILES_MATCHING PATTERN "*.proto"
+        PATTERN "zionhq" EXCLUDE)
 
 configure_package_config_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/instrumentationConfig.cmake.in"

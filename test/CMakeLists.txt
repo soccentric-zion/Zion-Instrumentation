@@ -70,6 +70,7 @@ add_executable(contract_protos contract/contract_tests.cpp)
 add_dependencies(contract_protos protos_golden)
 target_link_libraries(contract_protos PRIVATE instr_common instr_istate_lib instr_protos)
 gtest_discover_tests(contract_protos)
+add_test(NAME contract_agent_proto COMMAND "${CMAKE_SOURCE_DIR}/tools/ci/check_agent_proto.sh")
 
 # ---- integration harness: hub + nine spokes + simulated platform on a
 # build host with no hardware (§12) ----

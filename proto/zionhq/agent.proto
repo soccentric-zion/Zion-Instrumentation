@@ -1,0 +1,274 @@
+syntax = "proto3";
+
+package zionhq.agent;
+
+// Own, independent proto package for the HQ <-> device agent link.
+// Deliberately NOT shared with Zion-HAL/Zion-Client's `zion.stream` /
+// `hal.common` packages -- see ARCHITECTURE.md §7 ("What HQ deliberately
+// does not do") and IMPLEMENTATION_PLAN.md §2.1.
+
+service AgentLink {
+  // Device-initiated, persistent, bidirectional stream. One call = one
+  // device session. Presence (online/offline) is derived from whether this
+  // stream is open and heartbeats are current -- see ARCHITECTURE.md §3.
+  rpc Connect(stream AgentFrame) returns (stream ServerFrame);
+}
+
+// ---- device -> gateway ----
+
+message AgentFrame {
+  oneof body {
+    PairingHandshake pairing_handshake = 1;
+    Heartbeat heartbeat = 2;
+    TelemetryBatch telemetry_batch = 3;
+    FaultEvent fault_event = 4;
+    LogUploadRequest log_upload_request = 5;
+    CommandAck command_ack = 6;
+    DeviceIdentity identity = 7;
+    EventBatch event_batch = 8;
+    AlarmEvent alarm_event = 9;
+    HealthReport health = 10;
+    ConfigReport config_report = 11;
+    UpdateProgress update_progress = 12;
+  }
+  // Durable delivery. A non-zero seq marks a frame the device keeps in its
+  // spool until a FrameAck covers it. seq increases by one per durable frame
+  // within a spool_epoch; the epoch changes only when the spool is recreated.
+  // HQ drops a (device, spool_epoch, seq) it has already stored.
+  uint64 seq = 20;
+  string spool_epoch = 21;
+}
+
+// Sent once after each successful connection.
+message DeviceIdentity {
+  string serial = 1;
+  string board = 2; // kv260 / kr260
+  string hw_revision = 3;
+  string hostname = 4;
+  string os_version = 5;
+  string suite_version = 6;
+  uint64 config_revision = 7; // last HQ config revision applied, 0 if none
+  string boot_id = 8;
+  uint32 boot_count = 9;
+}
+
+message DeviceEvent {
+  string kind = 1; // boot / config_change / alarm / fault / update / restart / audit
+  string actor = 2;
+  string detail_json = 3;
+  int64 at_unix_ms = 4;
+}
+message EventBatch { repeated DeviceEvent events = 1; }
+
+message AlarmEvent {
+  uint32 alarm_id = 1;
+  string name = 2;
+  string owner = 3;
+  string severity = 4; // X.733: critical / major / minor / warning / indeterminate / cleared
+  string text = 5;
+  bool active = 6;
+  int64 at_unix_ms = 7;
+}
+
+message HealthReport {
+  double score = 1; // 0..100
+  map<string, double> factors = 2;
+  repeated string degraded_units = 3;
+  int64 at_unix_ms = 4;
+}
+
+message ConfigReport {
+  uint64 revision = 1;
+  enum Result {
+    UNSPECIFIED = 0;
+    APPLIED = 1;
+    PARTIAL = 2; // locally edited keys were kept; see kept_local_paths
+    REJECTED_SIGNATURE = 3;
+    REJECTED_INVALID = 4;
+    ROLLED_BACK = 5;
+  }
+  Result result = 2;
+  string error = 3;
+  repeated string kept_local_paths = 4;
+}
+
+message UpdateProgress {
+  string rollout_id = 1;
+  string artifact_id = 2;
+  enum Phase {
+    UNKNOWN = 0;
+    DOWNLOADING = 1;
+    INSTALLING = 2;
+    REBOOTING = 3;
+    TRIAL = 4;
+    CONFIRMED = 5;
+    FAILED = 6;
+    ROLLED_BACK = 7;
+  }
+  Phase phase = 3;
+  uint32 percent = 4;
+  string detail = 5;
+  string running_version = 6;
+}
+
+// First frame on a new connection when the device only holds a single-use
+// pairing token (not yet a long-lived credential).
+message PairingHandshake {
+  string pairing_token = 1;
+}
+
+// First (and every subsequent) frame on a connection once the device holds
+// a long-lived credential. Also doubles as the periodic keepalive.
+message Heartbeat {
+  string device_id = 1;
+  string credential_token = 2;
+  int64 sent_at_unix_ms = 3;
+  string agent_version = 4;
+}
+
+message TelemetryBatch {
+  repeated TelemetrySample samples = 1;
+  Location location = 2; // optional; omitted (unset lat/lon) if no GNSS/network location available
+}
+
+message TelemetrySample {
+  string metric = 1;
+  double value = 2;
+  int64 recorded_at_unix_ms = 3;
+  map<string, string> tags = 4;
+}
+
+message Location {
+  double lat = 1;
+  double lon = 2;
+  double accuracy_m = 3;
+  enum Source {
+    UNKNOWN = 0;
+    GNSS = 1;
+    NETWORK = 2;
+  }
+  Source source = 4;
+  int64 recorded_at_unix_ms = 5;
+}
+
+message FaultEvent {
+  string code = 1;
+  enum Severity {
+    INFO = 0;
+    WARN = 1;
+    CRITICAL = 2;
+  }
+  Severity severity = 2;
+  string message = 3;
+  enum Kind {
+    RAISED = 0;
+    CLEARED = 1;
+  }
+  Kind kind = 4;
+  int64 at_unix_ms = 5;
+  // Set when kind == CLEARED, to correlate with the fault this clears.
+  string fault_code_ref = 6;
+}
+
+// Device asks HQ for a signed URL before uploading a log bundle or backup
+// blob -- keeps large payloads off the gRPC stream (IMPLEMENTATION_PLAN §3.4/§4.2).
+message LogUploadRequest {
+  enum Kind {
+    LOG_BUNDLE = 0;
+    BACKUP = 1;
+  }
+  Kind kind = 1;
+  int64 time_range_start_unix_ms = 2;
+  int64 time_range_end_unix_ms = 3;
+  int64 size_bytes_estimate = 4;
+  string request_ref = 5; // echoed in SignedUploadUrl.request_ref
+  string command_id = 6; // set when a Command asked for this upload
+}
+
+// Device's response after executing a pushed Command.
+message CommandAck {
+  string command_id = 1;
+  bool success = 2;
+  string error = 3;
+}
+
+// ---- gateway -> device ----
+
+message ServerFrame {
+  oneof body {
+    PairingResult pairing_result = 1;
+    HeartbeatAck heartbeat_ack = 2;
+    Command command = 3;
+    SignedUploadUrl signed_upload_url = 4;
+    FrameAck frame_ack = 5;
+    ConfigPush config_push = 6;
+  }
+}
+
+message PairingResult {
+  bool success = 1;
+  string error = 2;
+  string device_id = 3;
+  // Long-lived credential the device must store and use for all future
+  // connections. Only ever sent once, at successful pairing.
+  string credential_token = 4;
+  // Ed25519 public key (32 raw bytes) that signs every ConfigPush.
+  bytes config_signing_public_key = 5;
+}
+
+// Everything up to and including up_to_seq is stored; the device may drop it.
+message FrameAck {
+  string spool_epoch = 1;
+  uint64 up_to_seq = 2;
+}
+
+message ConfigPush {
+  bytes payload = 1;   // serialized ConfigPayload, signed exactly as sent
+  bytes signature = 2; // Ed25519 over payload
+}
+message ConfigPayload {
+  string device_id = 1; // must equal this device's id
+  uint64 revision = 2;  // must be greater than the last applied revision
+  map<string, string> daemon_yaml = 3; // daemon name -> full config document
+}
+
+message HeartbeatAck {
+  int64 server_time_unix_ms = 1;
+  int32 next_heartbeat_interval_s = 2;
+}
+
+// Fleet-management verbs pushed down to the device (IMPLEMENTATION_PLAN §4).
+message Command {
+  string command_id = 1;
+  oneof kind {
+    TakeBackupNow take_backup_now = 2;
+    Restore restore = 3;
+    FactoryReset factory_reset = 4;
+    ApplyUpdate apply_update = 5;
+  }
+  // The device refuses a command received after this time. 0 = no expiry.
+  int64 expires_at_unix_ms = 10;
+}
+
+message TakeBackupNow {}
+
+message Restore {
+  string backup_download_url = 1;
+}
+
+message FactoryReset {}
+
+message ApplyUpdate {
+  string artifact_id = 1;
+  string artifact_download_url = 2;
+  string checksum_sha256 = 3;
+  string rollout_id = 4;
+  string version = 5;
+  uint64 size_bytes = 6;
+}
+
+message SignedUploadUrl {
+  string request_ref = 1; // echoes back which LogUploadRequest this answers
+  string upload_url = 2;
+  int64 expires_at_unix_ms = 3;
+}

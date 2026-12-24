@@ -52,7 +52,7 @@ Messages: `HealthCheckResult`, `DeviceInfo`, `HardwareSpokeFrame`, `HardwareHubF
 
 ## istate.proto (package `instr.istate`)
 
-Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot`, `SetConfigRequest`, `SetConfigReply`, `ListSpokesRequest`, `SpokeStatus`, `SpokeStatusList`, `SpokeControlRequest`, `ResetRequest`, `EventFilter`, `TimelineEvent`, `TailSpec`, `HealthScoreRequest`, `HealthScoreReply`, `EnrollmentRequest`, `EnrollmentStatus`, `RotateKeyRequest`, `RelayRequest`, `BudgetStatus`, `BudgetsRequest`, `BudgetsReply`, `RaiseAlarmRequest`, `ClearAlarmRequest`, `AlarmAck`, `RegisterMetricRequest`, `MetricSample`, `ReportMetricsRequest`, `ReportMetricsReply`, `SetAppConfigRequest`, `EventsFrame`, `FaultsFrame`, `DeviceFrame`, `HqFrame`
+Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot`, `SetConfigRequest`, `SetConfigReply`, `ConfirmChangeRequest`, `PairHqRequest`, `PairHqReply`, `UnpairHqRequest`, `HqLinkRequest`, `HqLinkStatus`, `UpdateStatusRequest`, `UpdateSlot`, `UpdateStatus`, `UploadUpdateChunk`, `UploadUpdateReply`, `UpdateActionRequest`, `ListSpokesRequest`, `SpokeStatus`, `SpokeStatusList`, `SpokeControlRequest`, `ResetRequest`, `EventFilter`, `TimelineEvent`, `TailSpec`, `HealthScoreRequest`, `HealthScoreReply`, `EnrollmentRequest`, `EnrollmentStatus`, `RotateKeyRequest`, `RelayRequest`, `BudgetStatus`, `BudgetsRequest`, `BudgetsReply`, `RaiseAlarmRequest`, `ClearAlarmRequest`, `AlarmAck`, `RegisterMetricRequest`, `MetricSample`, `ReportMetricsRequest`, `ReportMetricsReply`, `SetAppConfigRequest`, `EventsFrame`, `FaultsFrame`, `DeviceFrame`, `HqFrame`
 
 ### service `ConfigurationApi`
 
@@ -71,6 +71,13 @@ Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot
 | `RotateKey` | `RotateKeyRequest` | `common.Ack` | unary |
 | `RelayCommand` | `RelayRequest` | `common.Ack` | unary |
 | `Budgets` | `BudgetsRequest` | `BudgetsReply` | unary |
+| `ConfirmChange` | `ConfirmChangeRequest` | `common.Ack` | unary |
+| `PairHq` | `PairHqRequest` | `PairHqReply` | unary |
+| `UnpairHq` | `UnpairHqRequest` | `common.Ack` | unary |
+| `GetHqLink` | `HqLinkRequest` | `HqLinkStatus` | unary |
+| `GetUpdateStatus` | `UpdateStatusRequest` | `UpdateStatus` | unary |
+| `UploadUpdate` | `stream UploadUpdateChunk` | `UploadUpdateReply` | client-stream |
+| `UpdateAction` | `UpdateActionRequest` | `common.Ack` | unary |
 
 ### service `ApplicationApi`
 
