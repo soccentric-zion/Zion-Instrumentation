@@ -182,7 +182,7 @@ class RetentionBuffer
     /// @brief Construct a buffer with a record bound.
     /// @param max_records Record bound.
     /// @param max_bytes Bound on the approximate memory held, whatever the record bound allows.
-    RetentionBuffer(size_t max_records, size_t max_bytes = 16 * 1024 * 1024) : max_records_(max_records), max_bytes_(max_bytes)
+    RetentionBuffer(size_t max_records, size_t max_bytes = 8 * 1024 * 1024) : max_records_(max_records), max_bytes_(max_bytes)
     {
     }
     /// @brief Retention class of a batch.

@@ -168,7 +168,7 @@ TEST(TelemetryCoreBuffer, UnsentBatchesAreBounded)
     const std::map<std::string, std::string> tags = {{"k", std::string(1000, 'x')}};
     for (int i = 0; i < 200 * 300; ++i) core.ingest_relayed(std::string(200, 'm') + std::to_string(i % 200), i, "u", tags);
     EXPECT_LE(core.buffered(), 50u);
-    EXPECT_LE(core.buffered_bytes(), 16u * 1024 * 1024);
+    EXPECT_LE(core.buffered_bytes(), 8u * 1024 * 1024);
     EXPECT_EQ(core.buffered() + core.dropped(), 300u);
 }
 
