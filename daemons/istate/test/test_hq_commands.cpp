@@ -157,12 +157,32 @@ TEST(HqCommands, ExpiredAndUnknownCommandsAreRefusedWithAnAck)
     unknown.set_command_id("odd");
     d.commands.receive(unknown, 1000);
     d.commands.receive(backup("", 0), 1000); // no id: nothing to answer
-    d.commands.receive(backup("in time", 1000), 1000);
+    d.commands.receive(backup("in-time", 1000), 1000);
     ASSERT_TRUE(d.wait_acks(3));
     EXPECT_EQ(d.acks[0].error(), "expired");
     EXPECT_EQ(d.acks[1].error(), "unsupported command");
     EXPECT_TRUE(d.acks[2].success());
     EXPECT_EQ(runs, 1);
+}
+
+/// @brief The forms of Zion-HQ's queue_command(), and the limits agent.proto states.
+TEST(HqCommands, IdsOfTheContractAreAccepted)
+{
+    const std::string uuid = "0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69";
+    SimulatedFileSystem fs;
+    Device d(fs);
+    d.commands.set_handler(Command::kTakeBackupNow, [](const Command&, bool, HqCommandContext&) { return CommandOutcome::success(); });
+    d.commands.start();
+    const std::vector<std::string> good = {"backup:" + uuid, "restore:" + uuid + ":" + uuid, "factory_reset:" + uuid, "update:" + uuid + ":" + uuid, uuid, std::string(200, 'a')};
+    for (const auto& id : good) d.commands.receive(backup(id), 1000);
+    ASSERT_TRUE(d.wait_acks(good.size()));
+    for (const auto& a : d.acks) EXPECT_TRUE(a.success()) << a.command_id() << a.error();
+    const std::vector<std::string> bad = {"../../etc/passwd", "a b", "a\nb", "a/b", "\xc3\xa9"};
+    for (const auto& id : bad) d.commands.receive(backup(id), 1000);
+    d.commands.receive(backup(std::string(201, 'a')), 1000);
+    ASSERT_TRUE(d.wait_acks(good.size() + bad.size()));
+    EXPECT_EQ(d.acks.size(), good.size() + bad.size());
+    for (size_t i = good.size(); i < d.acks.size(); ++i) EXPECT_EQ(d.acks[i].error(), "bad command_id");
 }
 
 TEST(HqCommands, UnfinishedCommandIsResumedAfterARestart)

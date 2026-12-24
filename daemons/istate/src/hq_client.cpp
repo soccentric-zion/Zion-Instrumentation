@@ -25,6 +25,7 @@
 
 #include <thread>
 
+#include "instr/common/crypto.h"
 #include "instr/common/version_gen.h"
 #include "instr/istate/core.h"
 
@@ -61,10 +62,13 @@ std::string os_version(const std::string& text)
     return utf8_clean(version_id.empty() ? version : version_id);
 }
 
-/// @brief True for a command_id that is safe as a file name.
-bool plain_name(const std::string& s)
+/// @brief File name for a command's transfer: the same after a restart, and free of anything HQ wrote.
+/// @param kind What is transferred.
+/// @param command_id The command.
+/// @return "<kind>-<64 hex digits>".
+std::string transfer_name(const std::string& kind, const std::string& command_id)
 {
-    return !s.empty() && s.size() <= 128 && s[0] != '.' && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos;
+    return kind + "-" + crypto::sha256(command_id).hex();
 }
 
 } // namespace
@@ -302,10 +306,9 @@ Error HqClient::wait_for_daemon(const std::string& daemon) const
 /// @return Its result.
 CommandOutcome HqClient::take_backup(const agent::Command& cmd)
 {
-    if (!plain_name(cmd.command_id())) return CommandOutcome::failure("bad command_id");
     if (const Error e = wait_for_daemon("backup"); !e.ok()) return CommandOutcome::failure(e.message);
     core_.filesystem().mkdirs(transfer_dir());
-    const std::string path = transfer_dir() + "/backup-" + cmd.command_id();
+    const std::string path = transfer_dir() + "/" + transfer_name("backup", cmd.command_id());
     auto made = core_.ops().take_backup(path);
     Error e = made.ok() ? upload_backup(cmd.command_id(), path) : made.error;
     core_.filesystem().remove(path, false);
@@ -317,10 +320,9 @@ CommandOutcome HqClient::take_backup(const agent::Command& cmd)
 /// @return Its result.
 CommandOutcome HqClient::restore(const agent::Command& cmd)
 {
-    if (!plain_name(cmd.command_id())) return CommandOutcome::failure("bad command_id");
     DownloadRequest req;
     req.url = cmd.restore().backup_download_url();
-    req.dest = transfer_dir() + "/restore-" + cmd.command_id();
+    req.dest = transfer_dir() + "/" + transfer_name("restore", cmd.command_id());
     req.max_bytes = kMaxBackupBytes; // HQ states neither size nor digest; the archive is authenticated itself
     Error e = download(req, {});
     if (e.ok()) e = wait_for_daemon("backup");
@@ -336,7 +338,6 @@ CommandOutcome HqClient::restore(const agent::Command& cmd)
 CommandOutcome HqClient::apply_update(const agent::Command& cmd)
 {
     const auto& u = cmd.apply_update();
-    if (!plain_name(cmd.command_id())) return CommandOutcome::failure("bad command_id");
     // Resumed after a restart between acceptance and the ack.
     if (core_.ops().last_update().command_id == cmd.command_id()) return CommandOutcome::success();
     if (u.checksum_sha256().empty() || u.size_bytes() == 0) return CommandOutcome::failure("the command lacks the package's size or checksum");
@@ -347,7 +348,7 @@ CommandOutcome HqClient::apply_update(const agent::Command& cmd)
     req.version = u.version();
     req.sha256 = u.checksum_sha256();
     req.size_bytes = u.size_bytes();
-    req.path = transfer_dir() + "/update-" + cmd.command_id();
+    req.path = transfer_dir() + "/" + transfer_name("update", cmd.command_id());
     Error e = wait_for_daemon("ota");
     if (e.ok()) e = core_.ops().can_update(req);
     if (!e.ok()) return CommandOutcome::failure(e.message);

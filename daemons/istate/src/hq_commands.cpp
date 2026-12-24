@@ -36,7 +36,7 @@ namespace
 {
 constexpr size_t kLedgerEntries = 256;     ///< Finished commands remembered.
 constexpr size_t kMaxUnfinished = 32;      ///< Commands waiting for a result.
-constexpr size_t kMaxIdBytes = 256;        ///< Longest command_id accepted.
+constexpr size_t kMaxIdBytes = 200;        ///< Longest command_id accepted.
 constexpr size_t kMaxErrorBytes = 1024;    ///< Longest reason stored and sent.
 } // namespace
 
@@ -86,6 +86,15 @@ void HqCommands::receive(const zionhq::agent::Command& cmd, int64_t now_unix_ms)
     if (id.empty() || id.size() > kMaxIdBytes)
     {
         log_.warning("istate", "HQ command without a usable id ignored");
+        return;
+    }
+    if (id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:._-") != std::string::npos)
+    {
+        log_.warning("istate", "HQ command with a malformed id refused");
+        Entry bad;
+        bad.id = id;
+        bad.error = "bad command_id";
+        ack(bad);
         return;
     }
     std::lock_guard<std::mutex> lk(mu_);

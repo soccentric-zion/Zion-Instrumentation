@@ -239,6 +239,10 @@ message HeartbeatAck {
 
 // Fleet-management verbs pushed down to the device (IMPLEMENTATION_PLAN §4).
 message Command {
+  // Unique per command; a device runs an id once. 1 to 200 characters out of
+  // A-Z a-z 0-9 : . _ - , for example "restore:<uuid>:<uuid>". The device
+  // answers any other id with a failed CommandAck, ignores an empty or longer
+  // one, and reads no meaning into it.
   string command_id = 1;
   oneof kind {
     TakeBackupNow take_backup_now = 2;

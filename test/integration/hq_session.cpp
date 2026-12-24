@@ -286,11 +286,11 @@ TEST_F(HqFixture, RefusedCommandsAreAnsweredOnceEachTime)
     ASSERT_TRUE(wait_for([&] { return acks("late").size() == 2; }));
     EXPECT_EQ(link().state(), "online");
 
-    auto update = command("up");
+    auto update = command("update:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1");
     update.mutable_command()->mutable_apply_update()->set_artifact_download_url("https://example.invalid/x");
     hq.send(update);
-    ASSERT_TRUE(wait_for([&] { return acks("up").size() == 1; }));
-    EXPECT_NE(acks("up")[0].error().find("checksum"), std::string::npos) << acks("up")[0].error();
+    ASSERT_TRUE(wait_for([&] { return acks("update:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1").size() == 1; }));
+    EXPECT_NE(acks("update:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1")[0].error().find("checksum"), std::string::npos) << acks("update:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1")[0].error();
 }
 
 /// @brief A backup travels to storage and back, encrypted, through HQ's addresses.
@@ -309,14 +309,14 @@ TEST_F(HqFixture, BackupAndRestoreOrderedByHq)
         std::lock_guard<std::mutex> lk(hq.mu);
         hq.upload_url = storage.url("/bucket/backup?sig=1");
     }
-    auto take = command("take-1");
+    auto take = command("backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69");
     take.mutable_command()->mutable_take_backup_now();
     hq.send(take);
     std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the daemon comes up after the command
-    EXPECT_TRUE(acks("take-1").empty());
+    EXPECT_TRUE(acks("backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69").empty());
     spoke.start();
-    ASSERT_TRUE(wait_for([&] { return acks("take-1").size() == 1; }));
-    ASSERT_TRUE(acks("take-1")[0].success()) << acks("take-1")[0].error();
+    ASSERT_TRUE(wait_for([&] { return acks("backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69").size() == 1; }));
+    ASSERT_TRUE(acks("backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69")[0].success()) << acks("backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69")[0].error();
     const std::string archive = storage.get("/bucket/backup?sig=1");
     EXPECT_GT(archive.size(), 100u);
     EXPECT_EQ(archive.find("1.2.3"), std::string::npos);
@@ -326,26 +326,26 @@ TEST_F(HqFixture, BackupAndRestoreOrderedByHq)
             if (f.has_log_upload_request()) asked = f.log_upload_request();
         return !asked.command_id().empty();
     }));
-    EXPECT_EQ(asked.command_id(), "take-1");
+    EXPECT_EQ(asked.command_id(), "backup:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69");
     EXPECT_EQ(asked.size_bytes_estimate(), int64_t(archive.size()));
 
     set("9.9.9");
-    auto restore = command("restore-1");
+    auto restore = command("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1");
     restore.mutable_command()->mutable_restore()->set_backup_download_url(storage.url("/bucket/backup?sig=1"));
     hq.send(restore);
-    ASSERT_TRUE(wait_for([&] { return acks("restore-1").size() == 1; }));
-    ASSERT_TRUE(acks("restore-1")[0].success()) << acks("restore-1")[0].error();
+    ASSERT_TRUE(wait_for([&] { return acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1").size() == 1; }));
+    ASSERT_TRUE(acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1")[0].success()) << acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1")[0].error();
     EXPECT_EQ(mark(), "1.2.3");
     set("8.8.8");
     hq.send(restore); // delivered twice: answered twice, restored once
-    ASSERT_TRUE(wait_for([&] { return acks("restore-1").size() == 2; }));
+    ASSERT_TRUE(wait_for([&] { return acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:1").size() == 2; }));
     EXPECT_EQ(mark(), "8.8.8");
 
-    restore = command("restore-2");
+    restore = command("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:2");
     restore.mutable_command()->mutable_restore()->set_backup_download_url(storage.url("/bucket/missing"));
     hq.send(restore);
-    ASSERT_TRUE(wait_for([&] { return acks("restore-2").size() == 1; }));
-    EXPECT_FALSE(acks("restore-2")[0].success());
+    ASSERT_TRUE(wait_for([&] { return acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:2").size() == 1; }));
+    EXPECT_FALSE(acks("restore:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69:2")[0].success());
     const auto left = fs.list_dir(dir + "/pst/state/istate/transfers");
     ASSERT_TRUE(left.ok());
     EXPECT_TRUE((*left).empty());
@@ -420,11 +420,11 @@ TEST_F(HqFixture, SystemResetKeepsReporting)
 TEST_F(HqFixture, FactoryResetIsOrderedAndAnsweredBeforeTheRestart)
 {
     pair_and_connect();
-    auto reset = command("reset");
+    auto reset = command("factory_reset:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69");
     reset.mutable_command()->mutable_factory_reset();
     hq.send(reset);
-    ASSERT_TRUE(wait_for([&] { return acks("reset").size() == 1; }));
-    EXPECT_TRUE(acks("reset")[0].success()) << acks("reset")[0].error();
+    ASSERT_TRUE(wait_for([&] { return acks("factory_reset:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69").size() == 1; }));
+    EXPECT_TRUE(acks("factory_reset:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69")[0].success()) << acks("factory_reset:0b0e7c1e-6f0a-4c39-9d0a-3f1d2c4b5a69")[0].error();
     EXPECT_TRUE(core->pst().factory_reset_ordered());
     const auto restarted = [&] {
         const auto& units = plat.started_units();

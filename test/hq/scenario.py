@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import boto3
 import grpc
@@ -25,6 +25,7 @@ from app.models.enums import CommandKind, CommandStatus, ConfigPushStatus
 from app.models.frame_receipt import FrameReceipt
 from app.models.pending_command import PendingCommand
 from app.models.telemetry import TelemetrySample
+from app.services.commands import queue_command
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
@@ -126,8 +127,13 @@ async def add(row):
     return row
 
 
-async def command(kind: CommandKind, seconds: float = 60, expires_at=None, **payload) -> PendingCommand:
-    row = await add(PendingCommand(device_id=device_id, kind=kind, command_id=str(uuid.uuid4()), payload=payload, expires_at=expires_at))
+async def command(kind: CommandKind, seconds: float = 60, ref=None, valid_for=timedelta(hours=1), **payload) -> PendingCommand:
+    async with get_session_factory()() as s:
+        # HQ's own code makes the row, so its id is what a device really gets.
+        device = await s.get(Device, device_id)
+        command_id = queue_command(s, device, kind, ref=ref, payload=payload, valid_for=valid_for)
+        await s.commit()
+    row = await scalar(select(PendingCommand).where(PendingCommand.command_id == command_id))
     done = (CommandStatus.succeeded, CommandStatus.failed)
     query = select(PendingCommand).where(PendingCommand.id == row.id)
     return await until(lambda: _if(query, lambda c: c.status in done), seconds) or await scalar(query)
@@ -254,20 +260,20 @@ async def scenario() -> None:
         body = s3.get_object(Bucket=bucket, Key=backup.storage_url)["Body"].read()
         check("it is in the storage and encrypted", len(body) > 100 and b"min_version" not in body, len(body))
         ui.call("SetConfig", daemon="monitord", yaml="log_level: ERROR\n", actor="operator", origin=LOCAL(ui))
-        c = await command(CommandKind.restore, backup_id=str(backup.id), storage_key=backup.storage_url)
+        c = await command(CommandKind.restore, ref=str(backup.id), backup_id=str(backup.id), storage_key=backup.storage_url)
         check("it is restored", c.status == CommandStatus.succeeded and "DEBUG" in ui.config("monitord"), (c.status, c.error))
 
     print("-- commands")
-    c = await command(CommandKind.restore, 15, expires_at=datetime.now(UTC) + timedelta(seconds=-5), storage_key="backups/none")
+    c = await command(CommandKind.restore, 15, ref=str(backup.id), valid_for=timedelta(seconds=-5), storage_key="backups/none")
     check("an expired command does nothing", c.status not in (CommandStatus.succeeded, CommandStatus.sent), (c.status, c.error))
     package = b"SIGNED|2.0.0|" + b"x" * 5_000_000
     s3.put_object(Bucket=bucket, Key="updates/a", Body=package)
     fields = {"artifact_id": "a", "storage_key": "updates/a", "version": "2.0.0", "rollout_id": "", "size_bytes": len(package)}
-    c = await command(CommandKind.apply_update, checksum_sha256="0" * 64, **fields)
+    c = await command(CommandKind.apply_update, ref=str(uuid.uuid4()), checksum_sha256="0" * 64, **fields)
     check("a wrong checksum fails", c.status == CommandStatus.failed, (c.status, c.error))
     ui.call("SetConfig", daemon="ota", yaml="bandwidth_limit_bytes_per_s: 1000000\nmin_version: 0.0.0\n", actor="operator", origin=LOCAL(ui))
     start = time.monotonic()
-    row = asyncio.create_task(command(CommandKind.apply_update, 90, checksum_sha256=hashlib.sha256(package).hexdigest(), **fields))
+    row = asyncio.create_task(command(CommandKind.apply_update, 90, ref=str(uuid.uuid4()), checksum_sha256=hashlib.sha256(package).hexdigest(), **fields))
     await asyncio.sleep(2.5)
     kill_istate()  # the download continues where it was
     c = await row
