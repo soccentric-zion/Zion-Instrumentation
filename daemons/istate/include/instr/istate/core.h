@@ -270,18 +270,6 @@ class IstateCore
     {
         default_provider_ = std::move(f);
     }
-    /// @brief Enrollment secret (factory-provisioned) for signature verification.
-    /// @param s Enrollment secret.
-    void set_enrollment_secret(std::string s)
-    {
-        enrollment_secret_ = std::move(s);
-    }
-    /// @brief Enrollment secret accessor.
-    /// @return The enrollment secret.
-    const std::string& enrollment_secret() const
-    {
-        return enrollment_secret_;
-    }
 
     /// @brief A spoke completed (or failed) the registration handshake (§3.1).
     ///
@@ -381,6 +369,10 @@ class IstateCore
     {
         return config_backup_;
     }
+    /// @brief Store documents from HQ, all or none, and hand them to their daemons.
+    /// @param documents YAML by daemon.
+    /// @return What happened.
+    ConfigService::PushResult push_config(const std::map<std::string, std::string>& documents);
     /// @brief Restore a checked configuration and push it to every daemon.
     /// @param files Configuration files.
     /// @param schema_version Schema version they were written under.
@@ -470,7 +462,6 @@ class IstateCore
     std::map<uint64_t, std::shared_ptr<PendingRelay>> pending_relays_;   ///< In-flight command relays.
     std::mutex relay_mu_;              ///< Guards pending_relays_.
     uint64_t next_relay_id_ = 1;       ///< Relay id generator.
-    std::string enrollment_secret_;    ///< Factory-provisioned secret.
     std::vector<std::string> capabilities_;       ///< Board capability manifest.
     ///< Conditions found during boot, before the Alarms daemon has attached.
     std::vector<std::pair<uint32_t, std::string>> pending_alarms_;

@@ -27,6 +27,7 @@
 #include <string>
 
 #include "instr/istate/hq_commands.h"
+#include "instr/istate/hq_config.h"
 #include "instr/istate/hq_link.h"
 #include "instr/istate/http_transfer.h"
 
@@ -83,6 +84,13 @@ class HqClient final : public HqCommandContext
         return link_->status();
     }
 
+    /// @brief Configuration pushed by HQ.
+    /// @return The configuration.
+    HqConfig& config()
+    {
+        return *config_;
+    }
+
   private:
     Result<JValue> relay(const std::string& daemon, const std::string& op, const JValue& args, double timeout_s) override;
     Error download(const DownloadRequest& req, const HttpTransfer::Progress& progress) override;
@@ -107,6 +115,7 @@ class HqClient final : public HqCommandContext
     std::atomic<bool> stopping_{true};       ///< stop() was called, or start() not yet.
     std::unique_ptr<HqLink> link_;           ///< The stream to HQ.
     std::unique_ptr<HqCommands> commands_;   ///< HQ's commands.
+    std::unique_ptr<HqConfig> config_;   ///< Configuration pushes.
 };
 
 } // namespace istate

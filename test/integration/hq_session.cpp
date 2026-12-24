@@ -36,6 +36,7 @@
 #include "instr/platform/simulated.h"
 #include "instr/telemetry/daemon.h"
 #include "support/fake_hq.h"
+#include "support/signer.h"
 
 using namespace instr;
 using namespace instr::istate;
@@ -348,6 +349,24 @@ TEST_F(HqFixture, BackupAndRestoreOrderedByHq)
     ASSERT_TRUE(left.ok());
     EXPECT_TRUE((*left).empty());
     spoke.stop();
+}
+
+TEST_F(HqFixture, ConfigurationPushedByHqIsAppliedAndReported)
+{
+    instr_test::Signer signer;
+    hq.signing_key = signer.public_key;
+    pair_and_connect();
+    agent::ConfigPayload p;
+    p.set_device_id("device-1");
+    p.set_revision(4);
+    (*p.mutable_daemon_yaml())["ota"] = "min_version: 3.0.0\n";
+    agent::ServerFrame f;
+    f.mutable_config_push()->set_payload(p.SerializeAsString());
+    f.mutable_config_push()->set_signature(signer.sign(f.config_push().payload()));
+    hq.send(f);
+    EXPECT_TRUE(wait_for([&] { return count([](const FakeHq::AgentFrame& a) { return a.has_config_report() && a.config_report().revision() == 4 && a.config_report().result() == agent::ConfigReport::APPLIED; }) == 1; }));
+    EXPECT_EQ(core->config_service().get("ota")->get_string("min_version"), "3.0.0");
+    EXPECT_EQ(client->status().config_revision, 4u);
 }
 
 /// @brief A system reset keeps the pairing; the emptied spool goes on under a new epoch.

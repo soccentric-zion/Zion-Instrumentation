@@ -128,6 +128,7 @@ ConfigService::ChangeEvent ConfigService::undo(const std::string& reason)
     (*doc).load_origins_yaml(pending_.origins);
     if (!pst_.save_config(guarded_, *doc).ok()) return {};
     ChangeEvent ev{pending_.id, "reverted", reason};
+    undone_ = ev;
     // If this fails the journal undoes the change once more, to the same document.
     if (!forget().ok()) pending_ = Pending{};
     return ev;
@@ -177,6 +178,14 @@ std::string ConfigService::pending_change() const
 {
     std::lock_guard<std::mutex> lk(mu_);
     return pending_.id;
+}
+
+/// @copydoc change_state
+ConfigService::ChangeState ConfigService::change_state(const std::string& change_id) const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    if (undone_.change_id == change_id) return {false, change_id, true, undone_.reason.empty() ? "the device restarted during the trial" : undone_.reason};
+    return {!pending_.id.empty(), pending_.id, false, ""};
 }
 
 /// @copydoc change_delivered

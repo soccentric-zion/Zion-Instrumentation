@@ -96,7 +96,15 @@ HqClient::HqClient(IstateCore& core, Options opts) : core_(core), opts_(std::mov
 
     HqLink::Deps d{core_.filesystem(), core_.clock(), core_.log(), core_.outbox(), pst + "/system/istate/hq-link.yaml", [this] { return identity(); }, {}, {}, opts_.system_ca_file, 0, opts_.timing};
     d.on_command = [this](const agent::Command& c) { commands_->receive(c, link_->now_unix_ms()); };
+    d.on_config_push = [this](const agent::ConfigPush& p) { config_->receive(p); };
     link_ = std::make_unique<HqLink>(std::move(d));
+    config_ = std::make_unique<HqConfig>(
+        core_,
+        [this] {
+            const HqLink::Status s = link_->status();
+            return HqConfig::Trust{s.device_id, link_->signing_key(), link_->config_revision()};
+        },
+        [this](uint64_t revision) { return link_->set_config_revision(revision); });
     core_.set_hq(this);
     core_.set_hq_online_fn([this] { return link_->status().state == "online"; });
 }
@@ -165,7 +173,11 @@ HqLink::PairResult HqClient::pair(const std::string& endpoint, const std::string
 Error HqClient::unpair(const std::string& actor)
 {
     Error e = link_->unpair();
-    if (e.ok()) commands_->clear();
+    if (e.ok())
+    {
+        commands_->clear();
+        config_->reset();
+    }
     JValue d = JValue::object();
     d.set("action", JValue(std::string("unpair")));
     d.set("ok", JValue(e.ok()));

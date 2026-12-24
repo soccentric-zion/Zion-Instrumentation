@@ -7,6 +7,7 @@ set(DAEMON_SRC
   src/device_ops.cpp
   src/hq_client.cpp
   src/hq_commands.cpp
+  src/hq_config.cpp
   src/hq_link.cpp
   src/hq_outbox.cpp
   src/hq_spool.cpp

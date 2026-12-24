@@ -217,6 +217,41 @@ Error IstateCore::restore_config(const ConfigBackup::Files& files, const std::st
     return e;
 }
 
+/// @copydoc push_config
+ConfigService::PushResult IstateCore::push_config(const std::map<std::string, std::string>& documents)
+{
+    const auto& names = startup_order();
+    for (const auto& kv : documents)
+    {
+        if (kv.first == "istate" || std::find(names.begin(), names.end(), kv.first) != names.end()) continue;
+        ConfigService::PushResult unknown;
+        unknown.outcome = ConfigService::PushResult::Outcome::Invalid;
+        unknown.error = "this device has no daemon '" + kv.first + "'";
+        return unknown;
+    }
+    auto r = config_service_.push(documents, [&](const std::map<std::string, ConfigDocument>& docs) {
+        ConfigBackup::Files files;
+        for (const auto& kv : docs)
+        {
+            files[kv.first + "/config.yaml"] = kv.second.to_yaml();
+            files[kv.first + "/origins.yaml"] = kv.second.origins_to_yaml();
+        }
+        return config_backup_.commit(files, pst_.schema_version());
+    });
+    if (r.outcome != ConfigService::PushResult::Outcome::Applied) return r;
+    JValue detail = JValue::object();
+    JValue daemons = JValue::array();
+    for (const auto& kv : documents) daemons.push(JValue(kv.first));
+    detail.set("daemons", daemons);
+    audit_.append("hq", "hq", "config_push", detail.dump(), ts_);
+    audit_.persist();
+    timeline_.append("config_change", "hq", detail.dump(), ts_);
+    // Network settings on trial follow in a second.
+    for (const auto& kv : documents)
+        if (kv.first != "networkd" || r.change_id.empty()) config_changed(kv.first);
+    return r;
+}
+
 /// @brief Stop spokes, persist, write the clean-shutdown marker.
 void IstateCore::shutdown()
 {
@@ -613,6 +648,7 @@ void IstateCore::tick_changes()
     ops_.tick();
     if (config_service_.delivery_due()) (void)deliver_config("networkd");
     change_event(config_service_.check_change());
+    if (HqClient* hq = hq_.load()) hq->config().tick();
 }
 
 /// @copydoc change_event
@@ -740,6 +776,7 @@ Result<bool> IstateCore::system_reset(const std::string& actor)
     if (default_provider_) defaults = default_provider_();
     config_service_.drop_pending_change();
     Error e = pst_.system_reset(defaults);
+    if (HqClient* hq = hq_.load()) hq->config().reset();
     // The spool's files went with state/; the pairing stays.
     Error spool = outbox_.reset();
     if (!spool.ok()) log_.error("istate", "the HQ spool could not be started again: " + spool.str());

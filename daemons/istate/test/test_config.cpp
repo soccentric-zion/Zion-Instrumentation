@@ -92,30 +92,6 @@ TEST(ConfigService, HqPushCannotOverwriteLocalWithoutForce)
     EXPECT_EQ((*doc).get_int("interval"), 9);
 }
 
-// The legacy shared-secret path, kept for devices enrolled before signing
-// keys were distributed (see ConfigService::apply_signed).
-/// @brief A signed push is verified before it can change anything (§9).
-TEST(ConfigService, SignedPushVerifiedBeforeApply)
-{
-    CfgFixture f;
-    std::string secret = "device-enrollment-secret";
-    std::string yaml = "mode: dhcp\ninterval: 3\n";
-    auto digest = crypto::hmac_sha256(secret, "networkd|" + yaml);
-    std::string hmac = crypto::hex_encode(std::string(reinterpret_cast<const char*>(digest.b.data()), 32));
-    // Tampered signature → refused, nothing written.
-    auto bad = f.svc.apply_signed("networkd", yaml, "key-1", "", "00" + hmac.substr(2), secret);
-    EXPECT_FALSE(bad.ok());
-    EXPECT_EQ(bad.error.code, Errc::SignatureInvalid);
-    auto doc = f.svc.get("networkd");
-    EXPECT_EQ((*doc).get_int("interval"), 5); // untouched
-    // Correct signature → applied.
-    auto good = f.svc.apply_signed("networkd", yaml, "key-1", "", hmac, secret);
-    ASSERT_TRUE(good.ok());
-    doc = f.svc.get("networkd");
-    EXPECT_EQ((*doc).get_int("interval"), 3);
-    EXPECT_EQ((*doc).origin_of("interval"), Origin::Hq);
-}
-
 /// @brief The drift report shows the effective config with per-key origins.
 TEST(ConfigService, DriftReportShowsEffectiveConfigAndOrigins)
 {
@@ -210,87 +186,6 @@ struct HqSigner
 };
 
 } // namespace
-
-/// @brief A valid Ed25519 push applies; tampering with it is refused.
-TEST(ConfigServiceSigning, Ed25519SignedPushIsAppliedAndTamperingIsRefused)
-{
-    CfgFixture f;
-    HqSigner hq;
-    f.svc.add_signing_key("hq-2026", hq.public_key);
-
-    const std::string yaml = "mode: static\ninterval: 11\n";
-    const std::string sig = hq.sign("networkd|" + yaml);
-
-    // A good signature applies, and the keys are recorded as HQ-origin.
-    auto ok = f.svc.apply_signed("networkd", yaml, "hq-2026", sig, "", "");
-    ASSERT_TRUE(ok.ok()) << ok.error.str();
-    auto doc = f.svc.get("networkd");
-    EXPECT_EQ((*doc).get_int("interval"), 11);
-    EXPECT_EQ((*doc).origin_of("interval"), Origin::Hq);
-    EXPECT_FALSE(f.svc.last_push_used_legacy_hmac());
-
-    // One flipped byte in the payload invalidates the signature.
-    std::string tampered = yaml;
-    tampered.back() = '\n';
-    tampered = "mode: static\ninterval: 99\n";
-    auto bad = f.svc.apply_signed("networkd", tampered, "hq-2026", sig, "", "");
-    EXPECT_FALSE(bad.ok());
-    EXPECT_EQ(bad.error.code, Errc::SignatureInvalid);
-    EXPECT_EQ((*f.svc.get("networkd")).get_int("interval"), 11) << "a refused push must not write";
-}
-
-/// @brief Once signing keys exist, the legacy HMAC path is refused.
-TEST(ConfigServiceSigning, ADeviceWithKeysRefusesTheLegacyHmacForm)
-{
-    // Once a signing key is provisioned, the shared-secret path is closed —
-    // otherwise an attacker holding the enrollment secret could simply choose
-    // the weaker form and the asymmetric key would be decoration.
-    CfgFixture f;
-    HqSigner hq;
-    f.svc.add_signing_key("hq-2026", hq.public_key);
-
-    const std::string secret = "device-enrollment-secret";
-    const std::string yaml = "interval: 7\n";
-    auto digest = crypto::hmac_sha256(secret, "networkd|" + yaml);
-    const std::string hmac = crypto::hex_encode(std::string(reinterpret_cast<const char*>(digest.b.data()), 32));
-
-    auto r = f.svc.apply_signed("networkd", yaml, "hq-2026", "", hmac, secret);
-    EXPECT_FALSE(r.ok());
-    EXPECT_EQ(r.error.code, Errc::SignatureInvalid);
-}
-
-/// @brief A signature from an unknown key id is refused.
-TEST(ConfigServiceSigning, AnUnknownKeyIdIsRefused)
-{
-    CfgFixture f;
-    HqSigner hq;
-    f.svc.add_signing_key("hq-2026", hq.public_key);
-    const std::string yaml = "interval: 7\n";
-    auto r = f.svc.apply_signed("networkd", yaml, "hq-2019", hq.sign("networkd|" + yaml), "", "");
-    EXPECT_FALSE(r.ok());
-    EXPECT_NE(r.error.message.find("unknown key id"), std::string::npos);
-}
-
-/// @brief Two key ids trusted at once let signing keys rotate without a flag day.
-TEST(ConfigServiceSigning, TwoKeysAreTrustedAtOnceSoRotationNeedsNoFlagDay)
-{
-    // §6.2/§9: rotating the signing key must not require every device to be
-    // updated in the same instant as HQ switches over.
-    CfgFixture f;
-    HqSigner old_key, new_key;
-    f.svc.add_signing_key("hq-2025", old_key.public_key);
-    f.svc.add_signing_key("hq-2026", new_key.public_key);
-
-    const std::string a = "interval: 3\n";
-    EXPECT_TRUE(f.svc.apply_signed("networkd", a, "hq-2025", old_key.sign("networkd|" + a), "", "").ok());
-    const std::string b = "interval: 4\n";
-    EXPECT_TRUE(f.svc.apply_signed("networkd", b, "hq-2026", new_key.sign("networkd|" + b), "", "").ok());
-
-    // Retiring the old key stops accepting anything signed with it.
-    f.svc.remove_signing_key("hq-2025");
-    const std::string c = "interval: 5\n";
-    EXPECT_FALSE(f.svc.apply_signed("networkd", c, "hq-2025", old_key.sign("networkd|" + c), "", "").ok());
-}
 
 /// @brief Verification is available and fails closed on malformed input.
 TEST(SignatureBackend, VerificationIsAvailableAndFailsClosedOnBadInput)

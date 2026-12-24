@@ -187,30 +187,6 @@ TEST(IntegrationAlarm, CriticalAlarmTimelineSnapshotRequestAndProtectedSpool)
     EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_alarm_event(); }), 1);
 }
 
-/// @brief A signed HQ push applies only after Ed25519 verification (§9).
-TEST(IntegrationConfig, SignedPushFromHqAppliesAfterVerification)
-{
-    Harness h;
-    h.core->boot(h.defaults());
-    h.core->set_enrollment_secret("enroll-secret");
-    std::string yaml = "interval: 9\n";
-    auto digest = crypto::hmac_sha256("enroll-secret", "monitord|" + yaml);
-    std::string hmac = crypto::hex_encode(std::string(reinterpret_cast<const char*>(digest.b.data()), 32));
-    // Unsigned/tampered push refused.
-    auto bad = h.core->config_service().apply_signed("monitord", yaml, "k1", "", "ff" + hmac.substr(2), "enroll-secret");
-    EXPECT_FALSE(bad.ok());
-    // Valid push applied.
-    auto ok = h.core->config_service().apply_signed("monitord", yaml, "k1", "", hmac, "enroll-secret");
-    EXPECT_TRUE(ok.ok());
-    auto doc = h.core->config_service().get("monitord");
-    ASSERT_TRUE(doc.ok());
-    EXPECT_EQ((*doc).get_int("interval"), 9);
-    EXPECT_EQ((*doc).origin_of("interval"), Origin::Hq);
-    // Drift report reflects the effective config for HQ comparison (§9).
-    auto drift = json_parse(h.core->config_service().drift_report_json("monitord"));
-    EXPECT_EQ((*drift).find("effective")->find("interval")->as_number(), 9);
-}
-
 /// @brief System reset wipes system/state, keeps factory/backup and reseeds defaults (§6.1).
 TEST(IntegrationReset, SystemResetWipesKeepsFactoryAndReseeds)
 {

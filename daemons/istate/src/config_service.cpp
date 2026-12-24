@@ -23,8 +23,6 @@
 
 #include "instr/istate/config_service.h"
 
-#include "instr/common/signature.h"
-
 #include <cmath>
 
 namespace instr
@@ -174,16 +172,16 @@ std::string ConfigService::drift_report_json(const std::string& daemon) const
     return j.dump();
 }
 
-/// @brief Merge values by origin rules and persist.
+/// @brief Merge a document over the one in force and check the outcome.
 /// @param daemon Target daemon.
-/// @param yaml_text Incoming YAML.
+/// @param yaml_text Incoming YAML; may hold a part only.
 /// @param origin Claimed origin of the values.
 /// @param force Overwrite protected local keys when true.
-/// @return Rejected paths and error text.
-ConfigService::SetResult ConfigService::set(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force)
+/// @param current Document in force, null when there is none.
+/// @param rejected Receives the protected paths that were kept.
+/// @return The document to store, or what is wrong with it.
+Result<ConfigDocument> ConfigService::merge(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force, const ConfigDocument* current, std::vector<std::string>* rejected) const
 {
-    SetResult res;
-    std::lock_guard<std::mutex> lk(mu_);
     // An incoming document may hold a part only, so `required` is checked on
     // the merged one.
     auto sit = schemas_.find(daemon);
@@ -192,9 +190,9 @@ ConfigService::SetResult ConfigService::set(const std::string& daemon, const std
     for (const auto& m : schema.members())
         if (m.first != "required") partial.set(m.first, m.second);
     auto refused = [&](const std::vector<std::string>& problems) {
-        res.error = "configuration rejected (" + daemon + "):";
-        for (const auto& p : problems) res.error += " " + p + ";";
-        return res;
+        std::string text = "configuration rejected (" + daemon + "):";
+        for (const auto& p : problems) text += " " + p + ";";
+        return Result<ConfigDocument>::fail(Errc::InvalidArgument, text);
     };
     auto violations = [](const JValue& rules, const JValue& doc) {
         std::vector<JsonValidator::Issue> issues;
@@ -204,83 +202,82 @@ ConfigService::SetResult ConfigService::set(const std::string& daemon, const std
         return out;
     };
     auto parsed = json_from_yaml_text(yaml_text);
-    if (!parsed.ok())
-    {
-        res.error = parsed.error.str();
-        return res;
-    }
+    if (!parsed.ok()) return Result<ConfigDocument>::fail(parsed.error);
     auto problems = violations(partial, *parsed);
     if (!problems.empty()) return refused(problems);
     auto incoming = ConfigDocument::parse(yaml_text, JValue::object(), daemon);
-    if (!incoming.ok())
-    {
-        res.error = incoming.error.str();
-        return res;
-    }
-
-    auto current = pst_.load_config(daemon);
-    ConfigDocument merged = current.ok() ? *current : *incoming;
-    if (current.ok()) res.rejected = merged.merge_from(*incoming, origin, force);
+    if (!incoming.ok()) return incoming;
+    // Without a document in force everything comes from the caller.
+    ConfigDocument merged = current ? *current : ConfigDocument::empty();
+    *rejected = merged.merge_from(*incoming, origin, force);
     auto whole = json_from_yaml_text(merged.to_yaml());
-    if (!whole.ok())
-    {
-        res.error = whole.error.str();
-        return res;
-    }
+    if (!whole.ok()) return Result<ConfigDocument>::fail(whole.error);
     problems = violations(schema, *whole);
     auto rules = validators_.find(daemon);
     if (problems.empty() && rules != validators_.end()) problems = rules->second(*whole);
     if (!problems.empty()) return refused(problems);
-
-    SetResult saved = save(daemon, current.ok() ? &*current : nullptr, merged, origin, [&] { return pst_.save_config(daemon, merged); });
-    saved.rejected = res.rejected;
-    return saved;
+    return Result<ConfigDocument>::good(std::move(merged));
 }
 
-/// @brief Verify then apply a signed config push.
+/// @brief Merge values by origin rules and persist.
 /// @param daemon Target daemon.
 /// @param yaml_text Incoming YAML.
-/// @param key_id Signing key id.
-/// @param signature Ed25519 signature.
-/// @param hmac_hex Legacy HMAC.
-/// @param enrollment_secret Secret for the legacy path.
-/// @return Rejected paths, or an error when verification fails.
-Result<std::vector<std::string>> ConfigService::apply_signed(const std::string& daemon, const std::string& yaml_text, const std::string& key_id, const std::string& signature, const std::string& hmac_hex, const std::string& enrollment_secret)
+/// @param origin Claimed origin of the values.
+/// @param force Overwrite protected local keys when true.
+/// @return Rejected paths and error text.
+ConfigService::SetResult ConfigService::set(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force)
 {
-    // Verification happens BEFORE any write (§9). Nothing below this point
-    // touches /pst until the push has proven it came from HQ.
-    const std::string signed_bytes = daemon + "|" + yaml_text;
-    last_push_legacy_ = false;
-
-    if (!signing_keys_.empty())
+    std::lock_guard<std::mutex> lk(mu_);
+    auto current = pst_.load_config(daemon);
+    const ConfigDocument* before = current.ok() ? &*current : nullptr;
+    SetResult res;
+    std::vector<std::string> rejected;
+    auto merged = merge(daemon, yaml_text, origin, force, before, &rejected);
+    if (merged.ok())
     {
-        // Asymmetric path: the device holds public keys only.
-        auto it = signing_keys_.find(key_id);
-        if (it == signing_keys_.end()) return Result<std::vector<std::string>>::fail(Errc::SignatureInvalid, "signed config push names unknown key id '" + key_id + "' — refused", "apply_signed");
-        if (signature.empty())
-            return Result<std::vector<std::string>>::fail(Errc::SignatureInvalid,
-                                                          "signed config push carries no signature — refused (a device with signing keys "
-                                                          "provisioned does not accept the legacy HMAC form)",
-                                                          "apply_signed");
-        Error e = crypto::verify_ed25519(it->second, signed_bytes, signature);
-        if (!e.ok()) return Result<std::vector<std::string>>::fail(Errc::SignatureInvalid, "signed config push failed signature verification (" + e.message + ") — refused", "apply_signed");
+        res = save(daemon, before, *merged, origin, [&] { return pst_.save_config(daemon, *merged); });
     }
-    else
-    {
-        // No signing key provisioned: fall back to the shared-secret form so a
-        // device enrolled before key distribution can still be configured. This
-        // is weaker — whatever verifies can also forge — so it is reported and
-        // stops being accepted the moment a key is provisioned.
-        if (enrollment_secret.empty()) return Result<std::vector<std::string>>::fail(Errc::SignatureInvalid, "no signing key and no enrollment secret: cannot verify this push — refused", "apply_signed");
-        auto digest = crypto::hmac_sha256(enrollment_secret, signed_bytes);
-        const std::string expect = crypto::hex_encode(std::string(reinterpret_cast<const char*>(digest.b.data()), 32));
-        if (hmac_hex != expect) return Result<std::vector<std::string>>::fail(Errc::SignatureInvalid, "signed config push failed HMAC verification — refused", "apply_signed");
-        last_push_legacy_ = true;
-    }
+    else { res.error = merged.error.code == Errc::InvalidArgument ? merged.error.message : merged.error.str(); }
+    res.rejected = std::move(rejected);
+    return res;
+}
 
-    auto r = set(daemon, yaml_text, Origin::Hq, false);
-    if (!r.ok) return Result<std::vector<std::string>>::fail(Error::make(Errc::InvalidArgument, r.error, "apply_signed"));
-    return Result<std::vector<std::string>>::good(r.rejected);
+/// @copydoc push
+ConfigService::PushResult ConfigService::push(const std::map<std::string, std::string>& documents, const std::function<Error(const std::map<std::string, ConfigDocument>&)>& store)
+{
+    using Outcome = PushResult::Outcome;
+    PushResult res;
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto end = [&](Outcome o, const std::string& why) {
+        res.outcome = o;
+        res.error = why;
+        return res;
+    };
+    if (!pending_.id.empty() && documents.count(guarded_)) return end(Outcome::Later, "a network change is waiting for its confirmation");
+    std::map<std::string, ConfigDocument> merged;
+    std::optional<ConfigDocument> network_before;
+    for (const auto& kv : documents)
+    {
+        auto current = pst_.load_config(kv.first);
+        std::vector<std::string> kept;
+        auto doc = merge(kv.first, kv.second, Origin::Hq, false, current.ok() ? &*current : nullptr, &kept);
+        if (!doc.ok()) return end(Outcome::Invalid, kv.first + ": " + doc.error.message);
+        for (const auto& path : kept) res.kept.push_back(kv.first + "." + path);
+        if (kv.first == guarded_ && current.ok()) network_before = *current;
+        merged[kv.first] = std::move(*doc);
+    }
+    if (merged.empty()) return res;
+    const auto store_all = [&] { return store(merged); };
+    auto network = merged.find(guarded_);
+    if (network == merged.end())
+    {
+        const Error e = store_all();
+        return e.ok() ? res : end(Outcome::Later, e.str());
+    }
+    const SetResult saved = save(guarded_, network_before ? &*network_before : nullptr, network->second, Origin::Hq, store_all);
+    if (!saved.ok) return end(Outcome::Later, saved.error);
+    res.change_id = saved.change_id;
+    return res;
 }
 
 } // namespace istate

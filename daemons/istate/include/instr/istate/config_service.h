@@ -30,6 +30,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -216,56 +217,41 @@ class ConfigService
     /// @param store Writes them all, or none.
     /// @return The result, with a change id when guarded settings are on trial.
     SetResult replace(const std::map<std::string, ConfigDocument>& documents, const std::function<Error()>& store);
+    /// @brief How a push from HQ went.
+    struct PushResult
+    {
+        /// @brief Whether it can be answered.
+        enum class Outcome
+        {
+            Applied,    ///< All documents are stored.
+            Invalid,    ///< Refused; nothing was changed.
+            Later       ///< Nothing was changed, but trying again may help.
+        };
+        Outcome outcome = Outcome::Applied;   ///< See Outcome.
+        std::string error;                    ///< Why not.
+        std::vector<std::string> kept;        ///< "daemon.path" of settings made on the device, which stay.
+        std::string change_id;                ///< Set while network settings are on trial.
+    };
+    /// @brief Merge documents from HQ: all of them, or none.
+    /// @param documents YAML by daemon.
+    /// @param store Writes the merged documents, or none of them.
+    /// @return What happened.
+    PushResult push(const std::map<std::string, std::string>& documents, const std::function<Error(const std::map<std::string, ConfigDocument>&)>& store);
+    /// @brief What became of a guarded change.
+    struct ChangeState
+    {
+        bool waiting = false;    ///< Still on trial.
+        std::string change_id;   ///< Id it waits under; differs when a further change joined it.
+        bool undone = false;     ///< The previous settings are back.
+        std::string reason;      ///< Why.
+    };
+    /// @brief Look up a guarded change.
+    /// @param change_id The change.
+    /// @return Its state; neither waiting nor undone means that it stays.
+    ChangeState change_state(const std::string& change_id) const;
     /// @brief Forget a pending change; for resets, which replace every document.
     void drop_pending_change();
     /// @}
-
-    /// @brief HQ's Ed25519 config-signing public keys, by key id (§9).
-    ///
-    /// The device holds only public keys: opening one device yields nothing
-    /// that can sign for the fleet, which is the property §9 is after and
-    /// that an HMAC — where the verifier is also a signer — cannot provide.
-    /// Several ids can be trusted at once so a key can be rotated without a
-    /// flag day: publish the new key, switch signing, retire the old one.
-    /// @param key_id Key id to trust.
-    /// @param public_key_raw32 Raw 32-byte public key.
-    void add_signing_key(const std::string& key_id, const std::string& public_key_raw32)
-    {
-        signing_keys_[key_id] = public_key_raw32;
-    }
-    /// @brief Retire a signing key.
-    /// @param key_id Key id to retire.
-    void remove_signing_key(const std::string& key_id)
-    {
-        signing_keys_.erase(key_id);
-    }
-    /// @brief Trusted signing keys (key id → raw public key).
-    /// @return Trusted signing keys (key id → raw public key).
-    const std::map<std::string, std::string>& signing_keys() const
-    {
-        return signing_keys_;
-    }
-
-    /// @brief Signed config push from HQ (§9): verified before applying, so tunnel compromise alone cannot reconfigure a fleet.
-    ///
-    /// @p signature is Ed25519 over "<daemon>|<yaml>" and is the required path.
-    /// @p hmac_hex is the legacy shared-secret form: accepted only when no
-    /// signing key is provisioned at all, and reported by
-    /// last_push_used_legacy_hmac().
-    ///
-    /// @return Rejected paths, or an error when verification fails.
-    /// @param daemon Target daemon.
-    /// @param yaml_text Incoming YAML.
-    /// @param key_id Signing key id.
-    /// @param signature Ed25519 signature over "<daemon>|<yaml>".
-    /// @param hmac_hex Legacy HMAC (accepted only with no signing keys).
-    /// @param enrollment_secret Secret for the legacy HMAC path.
-    Result<std::vector<std::string>> apply_signed(const std::string& daemon, const std::string& yaml_text, const std::string& key_id, const std::string& signature, const std::string& hmac_hex, const std::string& enrollment_secret);
-    /// @brief True when the last push fell back to the legacy HMAC path.
-    bool last_push_used_legacy_hmac() const
-    {
-        return last_push_legacy_;
-    }
 
     /// @brief Registered schemas per daemon.
     /// @return Registered schemas per daemon.
@@ -291,6 +277,7 @@ class ConfigService
     /// @param store Writes the new document; it may write others with it.
     SetResult save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin, const std::function<Error()>& store);
     ChangeEvent undo(const std::string& reason);
+    Result<ConfigDocument> merge(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force, const ConfigDocument* current, std::vector<std::string>* rejected) const;
     Error forget();
 
     mutable std::mutex mu_;                ///< Guards the documents and everything below.
@@ -302,9 +289,8 @@ class ConfigService
     TimeSource* clock_ = nullptr;         ///< Monotonic time (not owned).
     std::function<bool()> hq_online_;     ///< HQ connection state.
     Pending pending_;                     ///< The change that waits.
+    ChangeEvent undone_;                  ///< The last change that was undone.
     std::map<std::string, JValue> schemas_;          ///< Per-daemon schemas.
-    std::map<std::string, std::string> signing_keys_;   ///< Trusted signing keys.
-    bool last_push_legacy_ = false;       ///< Latched when the legacy HMAC path is used.
 };
 
 } // namespace istate
