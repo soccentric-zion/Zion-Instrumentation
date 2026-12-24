@@ -62,6 +62,10 @@ void drop_retired_settings(const std::string& daemon, ConfigDocument* doc);
 
 /// @brief Order for instr-factory-reset.service, relative to /pst.
 inline constexpr const char* kFactoryResetMarker = "system/.factory-reset";
+/// @brief Order for a system reset, for the same unit; holds who asked.
+inline constexpr const char* kSystemResetMarker = "system/.system-reset";
+/// @brief What the unit turns the order into once everything is cleared.
+inline constexpr const char* kSystemResetDone = "system/.system-reset-done";
 
 /// @brief Per-consumer storage budgets (§6: spool, logs, OTA staging can never fill the partition and wedge the device).
 /// @param consumer Consumer recording usage.
@@ -208,13 +212,20 @@ class PstStore
     /// @return Added paths.
     std::vector<std::string> migrate(const std::map<std::string, std::string>& new_defaults);
 
-    /// @brief System reset (§6.1): wipes system/ and state/ and reseeds system/ from image defaults.
+    /// @brief Order a system reset (§6.1). It happens at the next boot, like a factory reset.
     ///
-    /// Keeps factory/, backup/ and, in system/, the pairing with HQ and the
-    /// tunnel keys: a reset ordered from afar must not cut the device off.
-    /// @param defaults Image defaults for reseeding system/.
-    /// @return ok(), or the reset error.
-    Error system_reset(const std::map<std::string, std::string>& defaults);
+    /// Clears system/ and state/. Keeps factory/, backup/, the web accounts and
+    /// the pairing with HQ: a reset must not cut the device off.
+    /// @param actor Who asked.
+    /// @return ok() once the order is stored.
+    Error order_system_reset(const std::string& actor);
+    /// @brief True while an ordered system reset has not happened.
+    bool system_reset_ordered() const;
+    /// @brief Who asked for the system reset that has just happened.
+    /// @return The actor, or NotFound when there was none since forget_system_reset().
+    Result<std::string> system_reset_done() const;
+    /// @brief The reset has been reported.
+    void forget_system_reset();
     /// @brief Order a factory reset (§6.1). It happens at the next boot.
     ///
     /// Most of /pst belongs to other users, the web accounts among them, so a
@@ -233,11 +244,6 @@ class PstStore
     }
 
   private:
-    /// @brief Remove everything inside a directory, keeping the directory itself.
-    Error clear_dir(const std::string& rel, const std::vector<std::string>& keep = {});
-    /// @brief Empty every state directory istate has access to.
-    Error clear_state();
-
     IFileSystem& fs_;            ///< Storage backend.
     std::string root_;           ///< /pst root.
     BudgetManager& budgets_;     ///< Budget enforcement (not owned).

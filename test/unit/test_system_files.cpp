@@ -282,11 +282,63 @@ TEST(FactoryReset, KeepsTheIdentityAndClearsTheRest)
     fs::remove_all(top);
 }
 
+/// @brief The root half of a system reset: every daemon's state goes; pairing, accounts and backups stay.
+TEST(SystemReset, KeepsThePairingAndClearsTheRest)
+{
+    namespace fs = std::filesystem;
+    char tmpl[] = "/tmp/instr-reset-XXXXXX";
+    const std::string top = ::mkdtemp(tmpl), pst = top + "/pst";
+    auto put = [](const std::string& p) {
+        fs::create_directories(fs::path(p).parent_path());
+        std::ofstream(p) << "x";
+    };
+    const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + pst;
+    const std::vector<std::string> kept = {"/factory/device-id", "/machine-id", "/webconfig/accounts.db", "/backup/backup-1.abk", "/system/istate/hq-link.yaml", "/system/istate/hq-link.yaml.checksum", "/system/istate/hq-link.yaml.bak", "/system/istate/hq-link.yaml.bak.checksum", "/state/istate/hq-commands.json", "/state/networkd/wireguard-wg0.key"};
+    std::vector<std::string> cleared = {"/system/.schema-version", "/system/istate/config.yaml", "/system/istate/hq-link.yaml.tmp", "/system/networkd/hq-link.yaml", "/system/istate/.change", "/state/istate/audit.log", "/state/istate/hq-config.json", "/state/networkd/leases", "/state/ota/hq-commands.json", "/state/logs/.x/y", "/state/a b/c"};
+    for (const char* d : kDaemons) cleared.push_back("/state/" + std::string(d) + "/some/file");
+    for (const auto& v : {kept, cleared})
+        for (const auto& p : v) put(pst + p);
+    put(top + "/outside/file");
+    fs::create_directory_symlink(top + "/outside", pst + "/state/link");
+    put(pst + "/system/.system-reset");
+    ASSERT_EQ(std::system(script.c_str()), 0);
+    for (const auto& p : kept) EXPECT_TRUE(fs::exists(pst + p)) << p;
+    for (const auto& p : cleared) EXPECT_FALSE(fs::exists(pst + p)) << p;
+    for (const char* d : kDaemons) EXPECT_TRUE(fs::is_directory(pst + "/state/" + d)) << d;
+    EXPECT_TRUE(fs::exists(top + "/outside/file"));
+    EXPECT_FALSE(fs::exists(pst + "/system/.system-reset"));
+    EXPECT_TRUE(fs::exists(pst + "/system/.system-reset-done"));
+    fs::remove_all(top);
+}
+
+/// @brief What cannot be cleared is an error, and the order stays for the next start.
+TEST(SystemReset, IsNotDoneWhileSomethingIsLeft)
+{
+    namespace fs = std::filesystem;
+    if (::geteuid() == 0) GTEST_SKIP() << "root may delete everything";
+    char tmpl[] = "/tmp/instr-reset-XXXXXX";
+    const std::string top = ::mkdtemp(tmpl), pst = top + "/pst";
+    fs::create_directories(pst + "/system");
+    fs::create_directories(pst + "/state/logs");
+    std::ofstream(pst + "/state/logs/a") << "x";
+    fs::permissions(pst + "/state/logs", fs::perms::owner_read | fs::perms::owner_exec);
+    const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + pst + " 2>/dev/null";
+    for (const char* order : {".system-reset", ".factory-reset"})
+    {
+        std::ofstream(pst + "/system/" + order) << "x";
+        EXPECT_NE(std::system(script.c_str()), 0) << order;
+        EXPECT_TRUE(fs::exists(pst + "/system/" + order));
+        EXPECT_FALSE(fs::exists(pst + "/system/.system-reset-done"));
+    }
+    fs::permissions(pst + "/state/logs", fs::perms::owner_all);
+    fs::remove_all(top);
+}
+
 /// @brief The reset runs before every daemon and before the web UI.
 TEST(FactoryReset, UnitRunsFirst)
 {
     const std::string u = slurp(std::string(REPO_ROOT) + "/system/systemd/instr-factory-reset.service");
     for (const char* d : kDaemons) EXPECT_NE(u.find("instr-" + std::string(d) + ".service"), std::string::npos) << d;
     for (const char* d : {"webconfigd", "zion-setup-code", "zion-ota-agent"}) EXPECT_NE(u.find(std::string(d) + ".service"), std::string::npos) << d;
-    EXPECT_NE(u.find("ConditionPathExists=/pst/system/.factory-reset\n"), std::string::npos);
+    for (const char* o : {"factory", "system"}) EXPECT_NE(u.find("ConditionPathExists=|/pst/system/." + std::string(o) + "-reset\n"), std::string::npos) << o;
 }

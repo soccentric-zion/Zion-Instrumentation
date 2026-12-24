@@ -250,10 +250,6 @@ class ConfigService
     /// @param change_id The change.
     /// @return Its state; neither waiting nor undone means that it stays.
     ChangeState change_state(const std::string& change_id) const;
-    /// @brief Forget a pending change and replace every document; nothing reads or changes one meanwhile.
-    /// @param wipe Replaces them.
-    /// @return What wipe returned.
-    Error reset(const std::function<Error()>& wipe);
     /// @}
 
     /// @brief Work on the stored documents while nothing else reads or changes one.

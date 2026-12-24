@@ -1196,7 +1196,7 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
     {
         Result<bool> r = req->factory() ? core_.factory_reset(req->actor(), req->confirmation()) : core_.system_reset(req->actor());
         reply->set_ok(r.ok());
-        if (!r.ok()) reply->set_message(r.error.str());
+        reply->set_message(r.ok() ? "ordered; the device restarts now and is cleared while it starts" : r.error.str());
         return grpc::Status::OK;
     }
 

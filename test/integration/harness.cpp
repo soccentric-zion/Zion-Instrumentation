@@ -187,18 +187,26 @@ TEST(IntegrationAlarm, CriticalAlarmTimelineSnapshotRequestAndProtectedSpool)
     EXPECT_EQ(waiting(*h.core, [](const auto& f) { return f.has_alarm_event(); }), 1);
 }
 
-/// @brief System reset wipes system/state, keeps factory/backup and reseeds defaults (§6.1).
-TEST(IntegrationReset, SystemResetWipesKeepsFactoryAndReseeds)
+/// @brief A system reset is stored first and claims nothing yet; the restart follows.
+TEST(IntegrationReset, SystemResetOrdersAndRestarts)
 {
     Harness h;
     h.core->boot(h.defaults());
-    // Operator edit then reset.
-    h.core->config_service().set("monitord", "interval: 77\n", Origin::Local, false);
-    auto r = h.core->system_reset("alice");
-    ASSERT_TRUE(r.ok());
-    auto doc = h.core->config_service().get("monitord");
-    ASSERT_TRUE(doc.ok());
-    EXPECT_EQ((*doc).get_int("interval"), 5); // reseeded from image defaults
+    const auto told = [&](const char* detail) {
+        const auto ev = h.core->timeline().events();
+        return std::count_if(ev.begin(), ev.end(), [&](const auto& e) { return e.detail_json.find(detail) != std::string::npos; });
+    };
+    ASSERT_TRUE(h.core->system_reset("alice").ok());
+    EXPECT_TRUE(h.core->pst().system_reset_ordered());
+    EXPECT_EQ(told("\"reset\":\"system\""), 0);
+    h.ts.mono += 4ull * 1'000'000'000ull;
+    h.core->tick_changes();
+    const auto& u = h.plat.started_units();
+    EXPECT_EQ(std::count(u.begin(), u.end(), "reboot.target"), 1);
+    // The unit did not do it: said so, not passed over.
+    h.core->boot(h.defaults());
+    EXPECT_EQ(told("\"reset\":\"system\""), 0);
+    EXPECT_EQ(told("{\"type\":\"system\",\"ok\":false}"), 1);
     // Factory reset is gated.
     auto denied = h.core->factory_reset("bob", "wrong");
     EXPECT_FALSE(denied.ok());

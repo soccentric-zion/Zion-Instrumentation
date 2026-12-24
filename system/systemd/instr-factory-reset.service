@@ -1,7 +1,8 @@
 [Unit]
-Description=Zion factory reset, second half
+Description=Zion factory or system reset, second half
 Documentation=file:///usr/share/doc/instrumentation/backup-and-reset.md
-ConditionPathExists=/pst/system/.factory-reset
+ConditionPathExists=|/pst/system/.factory-reset
+ConditionPathExists=|/pst/system/.system-reset
 RequiresMountsFor=/pst
 Before=instr-istate.service instr-networkd.service instr-monitord.service instr-hardware.service instr-faults.service instr-alarms.service instr-logmanager.service instr-telemetry.service instr-ota.service instr-backup.service
 Before=webconfigd.service zion-setup-code.service zion-ota-agent.service

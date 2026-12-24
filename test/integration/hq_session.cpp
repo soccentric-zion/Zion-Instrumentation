@@ -370,15 +370,51 @@ TEST_F(HqFixture, ConfigurationPushedByHqIsAppliedAndReported)
     EXPECT_EQ(client->status().config_revision, 4u);
 }
 
-/// @brief A system reset keeps the pairing; the emptied spool goes on under a new epoch.
+/// @brief A system reset with the shipped script: settings and state go, the pairing and HQ's reporting go on.
 TEST_F(HqFixture, SystemResetKeepsReporting)
 {
+    instr_test::Signer signer;
+    hq.signing_key = signer.public_key;
     pair_and_connect();
+    const auto push = [&] {
+        agent::ConfigPayload p;
+        p.set_device_id("device-1");
+        p.set_revision(4);
+        (*p.mutable_daemon_yaml())["ota"] = "min_version: 3.0.0\n";
+        agent::ServerFrame f;
+        f.mutable_config_push()->set_payload(p.SerializeAsString());
+        f.mutable_config_push()->set_signature(signer.sign(f.config_push().payload()));
+        hq.send(f);
+        EXPECT_TRUE(wait_for([&] { return client->status().config_revision == 4u; }));
+    };
+    push();
+    ASSERT_TRUE(core->config_service().set("monitord", "interval: 77\n", Origin::Local, true).ok);
     ASSERT_TRUE(wait_for([&] { return link().spool_pending() == 0; }));
+    ASSERT_TRUE(fs.mkdirs(dir + "/pst/state/logs").ok());
+    ASSERT_TRUE(fs.write(dir + "/pst/state/logs/a.log", "x").ok());
+    const auto reported = [&] { return count([](const FakeHq::AgentFrame& f) { return f.has_event_batch() && f.event_batch().events(0).detail_json().find("\"reset\":\"system\"") != std::string::npos; }); };
+
     ASSERT_TRUE(core->system_reset("operator").ok());
+    shut_down();
+    ASSERT_EQ(std::system((std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + dir + "/pst").c_str()), 0);
+    EXPECT_FALSE(fs.exists(dir + "/pst/state/logs/a.log"));
+    EXPECT_EQ(reported(), 0u);
+    boot();
     EXPECT_NE(link().state(), "unpaired");
-    EXPECT_TRUE(wait_for([&] { return count([](const FakeHq::AgentFrame& f) { return f.has_event_batch() && f.event_batch().events(0).detail_json().find("\"reset\":\"system\"") != std::string::npos; }) == 1; }));
+    EXPECT_EQ(core->config_service().get("monitord")->to_yaml().find("77"), std::string::npos);
+    EXPECT_NE(core->config_service().get("ota")->get_string("min_version"), "3.0.0");
+    EXPECT_EQ(client->status().config_revision, 0u); // so HQ sends it again
+    EXPECT_TRUE(wait_for([&] { return reported() == 1; }));
     EXPECT_TRUE(wait_for([&] { return link().state() == "online" && link().spool_pending() == 0; }));
+    const auto audit = core->audit().entries();
+    EXPECT_EQ(std::count_if(audit.begin(), audit.end(), [](const auto& e) { return e.action == "reset" && e.actor == "operator"; }), 1);
+    push();
+    EXPECT_EQ(core->config_service().get("ota")->get_string("min_version"), "3.0.0");
+    shut_down();
+    boot();
+    EXPECT_EQ(client->status().config_revision, 4u); // said and asked for once only
+    const auto later = core->audit().entries();
+    EXPECT_EQ(std::count_if(later.begin(), later.end(), [](const auto& e) { return e.action == "reset"; }), 1);
 }
 
 TEST_F(HqFixture, FactoryResetIsOrderedAndAnsweredBeforeTheRestart)

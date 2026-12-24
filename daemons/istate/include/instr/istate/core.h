@@ -403,8 +403,11 @@ class IstateCore
     }
 
     /// @brief System reset (§6.1, §3.3 Configuration API).
+    ///
+    /// Puts every setting back to the image defaults and clears what the
+    /// daemons have stored; the pairing with HQ, web accounts and backups stay.
     /// @param actor Who requested the reset (audit).
-    /// @return True when performed, or an error.
+    /// @return True once ordered: it happens during the restart that follows. Busy during an update.
     Result<bool> system_reset(const std::string& actor);
     /// @brief Factory reset (manufacturing operation, explicitly gated).
     /// @param actor Who requested the reset (audit).

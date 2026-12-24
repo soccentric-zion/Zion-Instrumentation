@@ -1,32 +1,67 @@
 #!/bin/sh
-# Second half of a factory reset (docs/backup-and-reset.md). istate leaves
-# /pst/system/.factory-reset and restarts the device; this runs as root before
-# anything uses /pst (instr-factory-reset.service).
+# Second half of a reset (docs/backup-and-reset.md). istate leaves an order in
+# /pst/system and restarts the device; this runs as root before anything uses
+# /pst (instr-factory-reset.service).
 #
-# Kept: /pst/factory (identity), /pst/machine-id, /pst/ssh and whatever else
-# lies directly in /pst. Only contents are removed: the directories belong to
-# tmpfiles.d and keep their owners. The marker goes last, so a power cut in
-# between only means doing it again.
+# .factory-reset: kept are /pst/factory (identity), /pst/machine-id, /pst/ssh
+# and whatever else lies directly in /pst.
+# .system-reset: /pst/webconfig (accounts) and /pst/backup are kept as well, and
+# the pairing with HQ: hq-link.yaml, the record of HQ's commands (or one could
+# run twice) and the private keys of networkd's tunnels.
+#
+# Only contents are removed: the directories belong to tmpfiles.d and keep their
+# owners. The order goes last and only when everything else is gone, so after a
+# power cut or an error the next start does it again.
 set -eu
 pst=${1:-/pst}
-marker="$pst/system/.factory-reset"
-[ -f "$marker" ] || exit 0
+factory="$pst/system/.factory-reset"
+system="$pst/system/.system-reset"
 
-# Empty a directory; "$2" is an entry to keep. Links are removed, not followed.
+# Empty a directory; the other arguments are names (patterns) to keep, with
+# their checksums and second copies. Links are removed, not followed.
 empty() {
-    [ -d "$1" ] && [ ! -L "$1" ] || return 0
-    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    dir=$1
+    shift
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+        rm -f -- "$dir"
+        return 0
+    fi
+    for e in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
-        [ "$e" = "${2:-}" ] || rm -rf -- "$e"
+        for k in "$@"; do
+            # shellcheck disable=SC2254 # a pattern on purpose
+            case "${e##*/}" in
+            $k | $k.checksum | $k.bak | $k.bak.checksum) continue 2 ;;
+            esac
+        done
+        rm -rf -- "$e"
     done
 }
 
-echo "factory reset: clearing settings, accounts, pairing, logs and backups"
-empty "$pst/webconfig"
-empty "$pst/backup"
-for d in "$pst"/state/*; do empty "$d"; done
-empty "$pst/system" "$marker"
-sync
-rm -f -- "$marker"
-sync
-echo "factory reset: done"
+if [ -f "$factory" ]; then
+    echo "factory reset: clearing settings, accounts, pairing, logs and backups"
+    empty "$pst/webconfig"
+    empty "$pst/backup"
+    for d in "$pst"/state/*; do empty "$d"; done
+    empty "$pst/system" .factory-reset
+    sync
+    rm -f -- "$factory"
+    sync
+    echo "factory reset: done"
+elif [ -f "$system" ]; then
+    echo "system reset: clearing settings, logs and state; the HQ pairing stays"
+    for d in "$pst"/state/*; do
+        case "${d##*/}" in
+        istate) empty "$d" hq-commands.json ;;
+        networkd) empty "$d" 'wireguard-*.key' ;;
+        *) empty "$d" ;;
+        esac
+    done
+    empty "$pst/system" .system-reset istate
+    empty "$pst/system/istate" hq-link.yaml
+    sync
+    # istate reports the reset when it finds this.
+    mv -f -- "$system" "$system-done"
+    sync
+    echo "system reset: done"
+fi

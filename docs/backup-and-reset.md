@@ -45,9 +45,22 @@ A daemon that is not in the archive keeps its configuration.
 
 ## System reset
 
-Puts every setting back to the image defaults and clears `/pst/state`. The
-pairing with HQ, the tunnel keys and peer, the hostname, `/pst/factory` and
-`/pst/backup` stay, so the device can still reach HQ afterwards.
+Puts every setting back to the image defaults and clears what the daemons have
+stored. The device restarts for it.
+
+| Cleared | Kept |
+|---|---|
+| `/pst/system` (settings) | the pairing with HQ (`hq-link.yaml`) and the record of its commands |
+| `/pst/state/*` (logs, history, alarms, spools, audit log) | WireGuard private keys (`/pst/state/networkd/wireguard-*.key`) |
+| | `/pst/webconfig` (web accounts), `/pst/backup` |
+| | everything a factory reset keeps |
+
+It is ordered and carried out like a factory reset, with `/pst/system/.system-reset`
+as the order. The unit renames that to `.system-reset-done` when, and only when,
+everything is cleared; istate then writes the reset to the new audit log and the
+event stream. If anything could not be cleared the order stays, istate logs a
+critical line and an event with `"ok":false`, and the next start tries again.
+HQ sends its configuration again afterwards.
 
 ## Factory reset
 

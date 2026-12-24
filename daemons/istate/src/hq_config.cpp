@@ -38,6 +38,9 @@ namespace agent = zionhq::agent;
 HqConfig::HqConfig(IstateCore& core, std::function<Trust()> trust, std::function<Error(uint64_t)> set_revision) : core_(core), trust_(std::move(trust)), set_revision_(std::move(set_revision))
 {
     load();
+    // After a system reset the record is gone, and so is what HQ had applied:
+    // from revision 0 on HQ sends it again.
+    if (last_.report.revision() == 0 && trust_().revision != 0) (void)set_revision_(0);
 }
 
 /// @brief Where the record is kept.

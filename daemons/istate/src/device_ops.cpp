@@ -119,6 +119,19 @@ Error DeviceOps::factory_reset(const std::string& actor)
     return e;
 }
 
+Error DeviceOps::system_reset(const std::string& actor)
+{
+    if (updating()) return Error::make(Errc::Busy, "an update is in progress", "system reset");
+    Error e = core_.pst().order_system_reset(actor);
+    if (!e.ok()) return e;
+    core_.log().warning("istate", "system reset ordered by " + actor + "; restarting");
+    // Gone with the rest when it works; kept when it does not.
+    core_.audit().append(actor, "configuration-ui", "reset", "{\"type\":\"system\",\"ordered\":true}", core_.clock());
+    core_.audit().persist();
+    restart_at_ns_ = core_.clock().mono_ns() + kRestartDelay;
+    return e;
+}
+
 Error DeviceOps::power(const std::string& action, const std::string& actor)
 {
     if (action != "reboot" && action != "poweroff") return Error::make(Errc::InvalidArgument, "action must be reboot or poweroff", "power");
@@ -157,7 +170,7 @@ void DeviceOps::tick()
     if (at == 0 || core_.clock().mono_ns() < at) return;
     restart_at_ns_ = 0;
     Error e = core_.platform().unit_start("reboot.target");
-    if (!e.ok()) core_.log().critical("istate", "cannot restart for the factory reset; it happens at the next restart: " + e.message);
+    if (!e.ok()) core_.log().critical("istate", "cannot restart for the reset; it happens at the next restart: " + e.message);
 }
 
 UpdateReport DeviceOps::last_update() const

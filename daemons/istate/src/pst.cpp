@@ -31,15 +31,6 @@ namespace instr
 namespace istate
 {
 
-namespace
-{
-/// @brief What a system reset keeps in system/, by directory.
-const std::map<std::string, std::vector<std::string>> kKeptOnReset = {
-    {"istate", {"hq-link.yaml", "wg-public.key", "wg-peer.yaml", "hostname"}},
-    {"networkd", {"wg-private.key", "wg-peer.yaml"}},
-};
-} // namespace
-
 /// @copydoc drop_retired_settings
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc)
 {
@@ -248,60 +239,34 @@ std::vector<std::string> PstStore::migrate(const std::map<std::string, std::stri
     return added;
 }
 
-/// @brief Remove everything inside a directory, keeping the directory itself.
-///
-/// On a device the directories under /pst are created by tmpfiles.d inside a
-/// root-owned parent, so istate can empty its own but not remove them.
-/// @param rel Directory under the /pst root.
-/// @param keep Protected files to leave, with their checksums and copies.
-/// @return ok(), or the first error.
-Error PstStore::clear_dir(const std::string& rel, const std::vector<std::string>& keep)
+/// @copydoc order_system_reset
+Error PstStore::order_system_reset(const std::string& actor)
 {
-    auto entries = fs_.list_dir(path(rel));
-    if (!entries.ok()) return entries.error;
-    Error first = Error::none();
-    for (const auto& name : *entries)
-    {
-        const bool kept = std::any_of(keep.begin(), keep.end(), [&](const std::string& k) { return name == k || name == k + ".checksum" || name == k + ".bak" || name == k + ".bak.checksum"; });
-        if (kept) continue;
-        Error e = fs_.remove(path(rel + "/" + name), true);
-        if (!e.ok() && first.ok()) first = e;
-    }
-    return first;
+    fs_.mkdirs(path("system"));
+    JValue o = JValue::object();
+    o.set("actor", JValue(actor));
+    return AtomicFile::write(fs_, path(kSystemResetMarker), o.dump());
 }
 
-/// @brief Empty every state directory istate has access to.
-/// @return ok(), or an error when istate's own state could not be removed.
-Error PstStore::clear_state()
+/// @copydoc system_reset_ordered
+bool PstStore::system_reset_ordered() const
 {
-    auto entries = fs_.list_dir(path("state"));
-    if (!entries.ok()) return entries.error;
-    for (const auto& name : *entries)
-    {
-        if (name == "istate") continue;
-        // On a device this directory is private to another daemon.
-        (void)clear_dir("state/" + name);
-    }
-    return fs_.exists(path("state/istate")) ? clear_dir("state/istate") : Error::none();
+    return fs_.exists(path(kSystemResetMarker));
 }
 
-/// @brief System reset: wipe system/ and state/, keep factory/, backup/ and the pairing with HQ.
-/// @param defaults Image defaults for reseeding system/.
-Error PstStore::system_reset(const std::map<std::string, std::string>& defaults)
+/// @copydoc system_reset_done
+Result<std::string> PstStore::system_reset_done() const
 {
-    auto entries = fs_.list_dir(path("system"));
-    if (!entries.ok()) return entries.error;
-    Error e = Error::none();
-    for (const auto& name : *entries)
-    {
-        auto keep = kKeptOnReset.find(name);
-        e = keep == kKeptOnReset.end() ? fs_.remove(path("system/" + name), true) : clear_dir("system/" + name, keep->second);
-        if (!e.ok()) return e;
-    }
-    e = clear_state();
-    if (!e.ok()) return e;
-    fs_.mkdirs(path("state/istate"));
-    return seed_defaults(defaults);
+    if (!fs_.exists(path(kSystemResetDone))) return Result<std::string>::fail(Errc::NotFound, "no system reset", kSystemResetDone);
+    auto text = fs_.read(path(kSystemResetDone));
+    auto o = text.ok() ? json_parse(*text) : Result<JValue>::fail(text.error);
+    return Result<std::string>::good(o.ok() ? o->get_string("actor") : "");
+}
+
+/// @copydoc forget_system_reset
+void PstStore::forget_system_reset()
+{
+    fs_.remove(path(kSystemResetDone), false);
 }
 
 /// @brief Leave the order for a factory reset to the next boot.

@@ -105,49 +105,22 @@ TEST(PstStore, SchemaVersionAndMigration)
     EXPECT_EQ((*doc).get_int("interval"), 42);
 }
 
-/// @brief System reset wipes system/state and keeps factory/backup (§6.1).
-TEST(PstStore, SystemResetWipesSystemAndStateKeepsFactoryBackup)
+/// @brief A system reset is ordered; who asked is known once root has done it.
+TEST(PstStore, SystemResetIsOrdered)
 {
     PstFixture f;
     f.pst.mount();
     f.pst.seed_defaults(f.defaults);
-    f.fs.write("/pst/factory/identity/identity.yaml", "serial: X\n");
-    f.fs.write("/pst/backup/backup-1.abk", "archivedata");
-    f.fs.write("/pst/state/spool/spool-1.seg", "spooldata");
-    // Operator edit that must not survive the reset.
-    ConfigDocument d;
-    d.set("interval", "99", Origin::Local);
-    f.pst.save_config("monitord", d);
-
-    EXPECT_TRUE(f.pst.system_reset(f.defaults).ok());
-    EXPECT_TRUE(f.fs.exists("/pst/factory/identity/identity.yaml"));
-    EXPECT_TRUE(f.fs.exists("/pst/backup/backup-1.abk"));
-    EXPECT_FALSE(f.fs.exists("/pst/state/spool/spool-1.seg"));
-    auto doc = f.pst.load_config("monitord");
-    ASSERT_TRUE(doc.ok());
-    EXPECT_EQ((*doc).get_int("interval"), 5); // reseeded from image defaults
-}
-
-/// @brief A system reset leaves the pairing with HQ and the tunnel keys, and nothing else.
-TEST(PstStore, SystemResetKeepsThePairing)
-{
-    PstFixture f;
-    f.pst.mount();
-    f.pst.seed_defaults(f.defaults);
-    const std::vector<std::string> kept = {"system/istate/hq-link.yaml", "system/istate/wg-public.key", "system/istate/hostname", "system/networkd/wg-private.key", "system/networkd/wg-peer.yaml"};
-    for (const auto& k : kept) ASSERT_TRUE(f.pst.write_protected(k, "value of " + k).ok());
-    ASSERT_TRUE(f.pst.write_protected("system/istate/pending-change.json", "x").ok());
-    f.fs.write("/pst/system/networkd/hq-link.yaml", "not the pairing");
-    ASSERT_TRUE(f.pst.system_reset(f.defaults).ok());
-    for (const auto& k : kept)
-    {
-        f.fs.write("/pst/" + k, "damaged"); // the second copy survived too
-        auto v = f.pst.read_protected(k);
-        ASSERT_TRUE(v.ok()) << k;
-        EXPECT_EQ(*v, "value of " + k);
-    }
-    EXPECT_FALSE(f.fs.exists("/pst/system/istate/pending-change.json"));
-    EXPECT_FALSE(f.fs.exists("/pst/system/networkd/hq-link.yaml"));
+    EXPECT_FALSE(f.pst.system_reset_ordered());
+    EXPECT_TRUE(f.pst.order_system_reset("al\"ice").ok());
+    EXPECT_TRUE(f.pst.system_reset_ordered());
+    EXPECT_TRUE(f.fs.exists("/pst/system/istate/config.yaml"));
+    EXPECT_FALSE(f.pst.system_reset_done().ok()); // ordered is not done
+    ASSERT_TRUE(f.fs.rename("/pst/system/.system-reset", "/pst/system/.system-reset-done").ok());
+    ASSERT_TRUE(f.pst.system_reset_done().ok());
+    EXPECT_EQ(*f.pst.system_reset_done(), "al\"ice");
+    f.pst.forget_system_reset();
+    EXPECT_FALSE(f.pst.system_reset_done().ok());
 }
 
 /// @brief A factory reset is ordered and removes nothing by itself: root does, at the next boot.

@@ -124,7 +124,11 @@ TEST_F(BackupStack, NetworkSettingsAreOnTrial)
     auto set_net = [&](const std::string& yaml) {
         auto r = core->config_service().set("networkd", yaml, Origin::Hq, true);
         ASSERT_TRUE(r.ok) << r.error;
-        (void)core->config_service().reset([] { return Error::none(); }); // forgets the trial
+        auto& cs = core->config_service();
+        if (r.change_id.empty()) return;
+        cs.change_delivered(r.change_id, 1);
+        (void)cs.change_acked(1, true, "");
+        ASSERT_TRUE(cs.confirm_change(r.change_id).ok());
     };
     auto network = [&] { return core->config_service().get("networkd")->to_yaml(); };
     set_min_version("1.2.3");

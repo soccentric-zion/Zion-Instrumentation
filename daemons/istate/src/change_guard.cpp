@@ -263,13 +263,5 @@ ConfigService::SetResult ConfigService::replace(const std::map<std::string, Conf
     return res;
 }
 
-/// @copydoc reset
-Error ConfigService::reset(const std::function<Error()>& wipe)
-{
-    std::lock_guard<std::mutex> lk(mu_);
-    if (!pending_.id.empty() && !forget().ok()) pending_ = Pending{};
-    return wipe();
-}
-
 } // namespace istate
 } // namespace instr

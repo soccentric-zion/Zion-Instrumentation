@@ -115,6 +115,11 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         log_.critical("istate", "an ordered factory reset did not happen during this boot: instr-factory-reset.service failed or is missing");
         timeline_.append("reset", "istate", "{\"type\":\"factory\",\"ok\":false}", ts_);
     }
+    if (pst_.system_reset_ordered())
+    {
+        log_.critical("istate", "an ordered system reset did not happen during this boot: instr-factory-reset.service failed or is missing");
+        timeline_.append("reset", "istate", "{\"type\":\"system\",\"ok\":false}", ts_);
+    }
     if (!undone_at_start_.empty()) change_event({undone_at_start_, "reverted", "the device restarted before the change was confirmed"});
     // 2. Virgin detection + default seeding.
     if (mount.virgin)
@@ -164,6 +169,13 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     pending_alarms_.clear();
 
     audit_.load();
+    if (auto by = pst_.system_reset_done(); by.ok())
+    {
+        log_.warning("istate", "system reset done, ordered by " + *by);
+        audit_.append(*by, "configuration-ui", "reset", "{\"type\":\"system\"}", ts_);
+        timeline_.append("config_change", *by, "{\"reset\":\"system\"}", ts_);
+        pst_.forget_system_reset();
+    }
     audit_.append("istate", "boot", "boot", "{\"version\":\"" INSTR_VERSION "\"}", ts_);
     audit_.persist();
     timeline_.append("boot", "istate", "{\"version\":\"" INSTR_VERSION "\"}", ts_);
@@ -785,27 +797,15 @@ std::string IstateCore::budgets_json() const
     return arr.dump();
 }
 
-/// @brief System reset: audit, wipe and reseed, then restart spokes.
+/// @brief System reset: ordered now, done by a root unit during the restart that follows.
 /// @param actor Who requested the reset (audit).
-/// @return True when performed, or an error.
+/// @return True once ordered, or an error.
 Result<bool> IstateCore::system_reset(const std::string& actor)
 {
-    // System reset: wipes system/ and state/, keeps factory/ and backup/,
-    // reseeds from image defaults (§6.1).
-    std::map<std::string, std::string> defaults;
-    // Defaults come from the image set already registered with the wiring.
-    if (default_provider_) defaults = default_provider_();
-    Error e = config_service_.reset([&] { return pst_.system_reset(defaults); });
-    if (HqClient* hq = hq_.load()) hq->config().reset();
-    // The spool's files went with state/; the pairing stays.
-    Error spool = outbox_.reset();
-    if (!spool.ok()) log_.error("istate", "the HQ spool could not be started again: " + spool.str());
-    if (!e.ok()) return Result<bool>::fail(e);
-    audit_.append(actor, "configuration-ui", "reset", "{\"type\":\"system\"}", ts_);
-    audit_.persist();
-    timeline_.append("config_change", actor, "{\"reset\":\"system\"}", ts_);
-    log_.warning("istate", "system reset performed by " + actor);
-    return Result<bool>::good(true);
+    // The daemons' state is private to them, and each would write back what it
+    // still remembers: it is cleared while none of them runs.
+    Error e = ops_.system_reset(actor);
+    return e.ok() ? Result<bool>::good(true) : Result<bool>::fail(e);
 }
 
 /// @brief Factory reset (explicitly gated): ordered now, done by a root unit during the restart that follows.

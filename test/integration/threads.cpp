@@ -210,14 +210,16 @@ TEST(Threads, TheLastDeliveryIsTheStoredDocument)
     }
 }
 
-/// @brief A reset or restore never mixes with a change made at the same moment.
-TEST(Threads, ResetAndChangeDoNotMix)
+/// @brief A restore never mixes with a change made at the same moment.
+TEST(Threads, RestoreAndChangeDoNotMix)
 {
     Core c;
     auto& core = *c.core;
     core.boot(c.defaults);
+    const auto files = core.config_snapshot();
+    ASSERT_TRUE(files.ok());
     std::atomic<int> refused{0};
-    hammer({[&](int) { if (!core.system_reset("a").ok()) ++refused; },
+    hammer({[&](int) { if (!core.restore_config(*files, "1", "a").ok()) ++refused; },
             [&](int i) { (void)core.config_service().set("monitord", "interval: " + std::to_string(i + 1) + "\n", Origin::Local, true); },
             [&](int) {
                 // Never half: a daemon without its document, or one that does not match its checksum.

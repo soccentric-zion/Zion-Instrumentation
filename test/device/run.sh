@@ -87,6 +87,16 @@ check "istate stops and starts promptly with spokes attached" test $(($(date +%s
 check "all ready after istate restarts" wait_for 60 all_ready
 check "no spoke was restarted by any of it" in_c sh -c 'for d in networkd hardware faults alarms logmanager ota backup; do test "$(systemctl show -p NRestarts --value instr-$d)" = 0 || exit 1; done'
 
+# System reset, without the restart: every daemon's own state goes, HQ's pairing stays.
+in_c sh -c 'install -d -o webconfig -m 0700 /pst/webconfig; echo x >/pst/webconfig/accounts; echo x >/pst/backup/backup-1.abk; echo k >/pst/system/istate/hq-link.yaml; systemctl stop "instr-*.service"; for d in /pst/state/*; do echo x >"$d/left-over"; done; echo "{\"actor\":\"test\"}" >/pst/system/.system-reset; chown instr-istate:instr /pst/system/.system-reset'
+check "system reset unit succeeds" in_c systemctl start instr-factory-reset.service
+check "system reset clears every daemon's state" in_c sh -c 'test -z "$(find /pst/state -name left-over)" && test ! -e /pst/system/.schema-version'
+check "system reset keeps pairing, accounts and backups" in_c test -s /pst/system/istate/hq-link.yaml -a -s /pst/webconfig/accounts -a -s /pst/backup/backup-1.abk
+for d in istate $SPOKES; do in_c systemctl start "instr-$d.service"; done
+check "all ready after a system reset" wait_for 60 all_ready
+check "the system reset is reported" said "system reset done, ordered by test"
+in_c rm -f /pst/system/istate/hq-link.yaml
+
 # Factory reset, without the restart: stop everything, run the unit, start again.
 in_c sh -c 'install -d -o webconfig -m 0700 /pst/webconfig; echo x >/pst/webconfig/accounts; echo x >/pst/backup/backup-1.abk; echo id >/pst/machine-id; echo k >/pst/system/istate/hq-link.yaml; touch /pst/system/.factory-reset; systemctl stop "instr-*.service"'
 check "factory reset unit succeeds" in_c systemctl start instr-factory-reset.service

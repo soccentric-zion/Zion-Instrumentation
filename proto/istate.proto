@@ -133,6 +133,17 @@ message SpokeControlRequest {
   string reason = 3;
 }
 
+// Both resets restart the device: ok means that the reset is ordered, and it
+// happens while the device starts again.
+//
+// System reset: every setting goes back to the image defaults, and what the
+// daemons have stored (logs, history, alarms, audit log) is cleared. The pairing
+// with HQ, tunnel keys, web accounts and backups stay. Once everything is
+// cleared the next start says so with a timeline event of kind "config_change",
+// {"reset":"system"}; if that failed, with kind "reset", {"type":"system",
+// "ok":false}.
+//
+// Factory reset: only the device's identity and its backup key stay.
 message ResetRequest {
   bool   factory      = 1;  // manufacturing operation only, explicitly gated
   string confirmation = 2;  // must equal "FACTORY-RESET" for factory
