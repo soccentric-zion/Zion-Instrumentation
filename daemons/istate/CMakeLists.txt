@@ -2,6 +2,8 @@
 set(DAEMON_SRC
   src/config_service.cpp
   src/core.cpp
+  src/hq_commands.cpp
+  src/http_transfer.cpp
   src/hubs.cpp
   src/northbound.cpp
   src/orchestrator.cpp
@@ -14,6 +16,11 @@ target_include_directories(instr_istate_lib PUBLIC include)
 # its own alarms by id, from the same catalog every other component uses.
 target_link_libraries(instr_istate_lib PUBLIC instr_common instr_platform instr_transport instr_protos instr_ctrl instr_alarm_ids)
 add_dependencies(instr_istate_lib alarm_gen_header)
+# The HQ link (§7.1): libcurl for artifact and backup transfers, libssl to tell
+# apart why a TLS connection was refused.
+find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
+target_link_libraries(instr_istate_lib PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto)
 
 add_executable(istate src/main.cpp)
 target_link_libraries(istate PRIVATE instr_istate_lib instr_protos)
