@@ -23,6 +23,8 @@
 
 #include "instr/istate/core.h"
 
+#include "instr/networkd/settings.h"
+
 #include "instr/alarms_gen.h"
 
 #include <chrono>
@@ -54,6 +56,16 @@ IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform&
     budgets_.set_budget("logs", uint64_t(opts_.budget_logs));
     budgets_.set_budget("ota", uint64_t(opts_.budget_ota));
     budgets_.set_budget("backup", uint64_t(opts_.budget_backup));
+    // Before any spoke can ask for its config.
+    config_service_.set_validator("networkd", [](const JValue& doc) {
+        std::vector<std::string> out;
+        for (const auto& i : networkd::settings::validate(doc)) out.push_back("[" + i.path + "] " + i.message);
+        return out;
+    });
+    undone_at_start_ = config_service_.guard_changes("networkd", networkd::settings::can_cut_connectivity, ts_, [this] {
+        const HqSession::State s = hq_session_.state();
+        return s != HqSession::State::Disconnected && s != HqSession::State::Backoff;
+    });
 }
 
 /// @brief Mount, provision, seed and start the fleet in dependency order.
@@ -83,6 +95,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     }
     // Clear it for this run: a crash now leaves no marker for the next boot.
     fs_.remove(clean_shutdown_marker_path(), false);
+    if (!undone_at_start_.empty()) change_event({undone_at_start_, "reverted", "the device restarted before the change was confirmed"});
     // 2. Virgin detection + default seeding.
     if (mount.virgin)
     {
@@ -245,6 +258,7 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
             std::lock_guard<std::mutex> lk(config_mu_);
             config_acks_[msg.daemon] = st;
         }
+        if (msg.daemon == "networkd") change_event(config_service_.change_acked(st.revision, st.applied, st.reason));
         if (!st.applied)
         {
             // A spoke that refused its configuration is running on the previous
@@ -554,7 +568,9 @@ void IstateCore::clear_alarm(uint32_t alarm_id)
 /// @return False when the spoke has no open session.
 bool IstateCore::deliver_config(const std::string& daemon)
 {
-    auto doc = pst_.load_config(daemon);
+    // Taken before the document: what is loaded then contains the change.
+    const std::string change = daemon == "networkd" ? config_service_.pending_change() : "";
+    auto doc = config_service_.get(daemon);
     if (!doc.ok())
     {
         // No config yet (virgin, or unrecoverable): the spoke keeps its compiled
@@ -585,8 +601,54 @@ bool IstateCore::deliver_config(const std::string& daemon)
         }
         (*m.config.mutable_origins())[kv.first] = o;
     }
-    if (!relay_to_spoke_) return false;
-    return relay_to_spoke_(daemon, m);
+    // Noted first: the answer can arrive before the relay returns.
+    if (!change.empty()) config_service_.change_delivered(change, rev);
+    const bool sent = relay_to_spoke_ && relay_to_spoke_(daemon, m);
+    if (!sent && !change.empty()) config_service_.change_delivered(change, 0);
+    return sent;
+}
+
+/// @copydoc config_changed
+void IstateCore::config_changed(const std::string& daemon)
+{
+    if (daemon == "networkd" && !config_service_.pending_change().empty()) return; // see tick_changes()
+    (void)deliver_config(daemon);
+}
+
+/// @copydoc confirm_change
+Error IstateCore::confirm_change(const std::string& change_id, const std::string& actor)
+{
+    Error e = config_service_.confirm_change(change_id);
+    if (!e.ok()) return e;
+    JValue detail = JValue::object();
+    detail.set("change_id", JValue(change_id));
+    audit_.append(actor, "configuration-ui", "config_confirm", detail.dump(), ts_);
+    audit_.persist();
+    change_event({change_id, "confirmed", "confirmed by " + actor});
+    return Error::none();
+}
+
+/// @copydoc tick_changes
+void IstateCore::tick_changes()
+{
+    if (config_service_.delivery_due()) (void)deliver_config("networkd");
+    change_event(config_service_.check_change());
+}
+
+/// @copydoc change_event
+void IstateCore::change_event(const ConfigService::ChangeEvent& ev)
+{
+    if (ev.change_id.empty()) return;
+    JValue o = JValue::object();
+    o.set("kind", JValue("config_change"));
+    o.set("daemon", JValue("networkd"));
+    o.set("change_id", JValue(ev.change_id));
+    o.set("state", JValue(ev.state));
+    o.set("reason", JValue(ev.reason));
+    log_.warning("istate", "network change " + ev.state + ": " + ev.reason);
+    timeline_.append("config_change", "istate", o.dump(), ts_);
+    push_event_to_spool(o.dump());
+    if (ev.state == "reverted") (void)deliver_config("networkd");
 }
 
 /// @brief Push config to every spoke with an open session.
@@ -697,6 +759,7 @@ Result<bool> IstateCore::system_reset(const std::string& actor)
     std::map<std::string, std::string> defaults;
     // Defaults come from the image set already registered with the wiring.
     if (default_provider_) defaults = default_provider_();
+    config_service_.drop_pending_change();
     Error e = pst_.system_reset(defaults);
     if (!e.ok()) return Result<bool>::fail(e);
     audit_.append(actor, "configuration-ui", "reset", "{\"type\":\"system\"}", ts_);
@@ -714,6 +777,7 @@ Result<bool> IstateCore::factory_reset(const std::string& actor, const std::stri
 {
     // Manufacturing operation only, explicitly gated (§6.1).
     if (confirmation != "FACTORY-RESET") return Result<bool>::fail(Errc::InvalidArgument, "factory reset requires explicit confirmation string FACTORY-RESET", "factory_reset");
+    config_service_.drop_pending_change();
     Error e = pst_.factory_reset();
     if (!e.ok()) return Result<bool>::fail(e);
     audit_.append(actor, "local-console", "reset", "{\"type\":\"factory\"}", ts_);

@@ -30,6 +30,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,11 @@ class AuditLog
     uint64_t next_seq_ = 1;           ///< Next entry sequence.
 };
 
+/// @brief Copy of a document without its secrets, for readers that only look.
+/// @param doc Document.
+/// @return The copy.
+ConfigDocument without_secrets(const ConfigDocument& doc);
+
 /// @brief Configuration service: get/set by origin rules, signed HQ pushes, drift reporting.
 class ConfigService
 {
@@ -129,6 +135,8 @@ class ConfigService
         std::vector<std::string> rejected;   ///< Protected paths not overwritten.
         std::string error;                  ///< Empty on success.
         bool ok = false;                    ///< Overall success.
+        std::string change_id;              ///< Set when the change waits for confirm_change().
+        uint32_t confirm_within_s = 0;      ///< Seconds until it is undone.
     };
     /// @brief Set: merges incoming values by origin rules.
     ///
@@ -138,6 +146,64 @@ class ConfigService
     /// @param force Overwrite protected local keys when true.
     /// @return Rejected paths and error text.
     SetResult set(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force);
+
+    /// @brief Checks a complete document beyond its schema; returns one line per problem.
+    using Validator = std::function<std::vector<std::string>(const JValue& document)>;
+    /// @brief Register the cross-field rules of a daemon, checked on the merged document.
+    /// @param daemon Daemon the rules belong to.
+    /// @param v The rules.
+    void set_validator(const std::string& daemon, Validator v)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        validators_[daemon] = std::move(v);
+    }
+
+    /// @name Confirm or undo (§7.2)
+    ///
+    /// A change that can cut the connection is undone unless it is confirmed in
+    /// time. The previous document is written to /pst before the new one, so a
+    /// power cut in between is undone on the next start.
+    /// @{
+    /// @brief True when going from the first to the second document can cut the connection.
+    using CutsConnection = std::function<bool(const JValue& before, const JValue& after)>;
+    /// @brief Guard the changes of one daemon, and undo a change that was pending when power was lost.
+    /// @param daemon Daemon to guard.
+    /// @param cuts Which changes need a confirmation.
+    /// @param clock Monotonic time.
+    /// @param hq_online True while HQ is connected.
+    /// @return Id of a change that was undone, or empty.
+    std::string guard_changes(const std::string& daemon, CutsConnection cuts, TimeSource& clock, std::function<bool()> hq_online);
+    /// @brief Keep a pending change.
+    /// @param change_id Id from set().
+    /// @return ok(), NotFound when it does not wait any more, Unavailable until the daemon has applied it.
+    Error confirm_change(const std::string& change_id);
+    /// @brief Id of the change that waits, or empty.
+    std::string pending_change() const;
+    /// @brief Note that a pending change goes to its daemon.
+    /// @param change_id Change contained in the delivery.
+    /// @param revision Delivery revision; 0 when it could not be sent.
+    void change_delivered(const std::string& change_id, uint64_t revision);
+    /// @brief What became of a pending change.
+    struct ChangeEvent
+    {
+        std::string change_id;              ///< The change; empty when nothing happened.
+        std::string state;                  ///< "confirmed" or "reverted".
+        std::string reason;                 ///< Why.
+    };
+    /// @brief Note the answer of the daemon; a refused change is undone at once.
+    /// @param revision Delivery revision.
+    /// @param applied False when the daemon refused it.
+    /// @param reason Why it was refused.
+    /// @return What happened.
+    ChangeEvent change_acked(uint64_t revision, bool applied, const std::string& reason);
+    /// @brief Undo or keep a change whose time is over.
+    /// @return What happened.
+    ChangeEvent check_change();
+    /// @brief True when the pending change should be sent to its daemon now.
+    bool delivery_due() const;
+    /// @brief Forget a pending change; for resets, which replace every document.
+    void drop_pending_change();
+    /// @}
 
     /// @brief HQ's Ed25519 config-signing public keys, by key id (§9).
     ///
@@ -194,8 +260,32 @@ class ConfigService
     }
 
   private:
+    /// @brief A change that waits for its confirmation.
+    struct Pending
+    {
+        std::string id;                     ///< Change id; empty when none waits.
+        std::string yaml;                   ///< Previous document.
+        std::string origins;                ///< Previous origins.
+        bool by_operator = false;           ///< Set locally, so someone can confirm it.
+        bool hq_before = false;             ///< HQ was connected before the change.
+        uint64_t deliver_at_ns = 0;         ///< Not before: the reply has to get out first.
+        uint64_t deadline_ns = 0;           ///< Undone from here on.
+        uint64_t revision = 0;              ///< Delivery that carries it, 0 = not sent.
+        bool applied = false;               ///< The daemon has applied it.
+    };
+    SetResult save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin);
+    ChangeEvent undo(const std::string& reason);
+    Error forget();
+
+    mutable std::mutex mu_;                ///< Guards the documents and everything below.
     PstStore& pst_;                       ///< /pst store (not owned).
     IFileSystem& fs_;                      ///< Storage backend.
+    std::map<std::string, Validator> validators_;    ///< Cross-field rules per daemon.
+    std::string guarded_;                 ///< Daemon whose changes are guarded.
+    CutsConnection cuts_;                 ///< Which changes need a confirmation.
+    TimeSource* clock_ = nullptr;         ///< Monotonic time (not owned).
+    std::function<bool()> hq_online_;     ///< HQ connection state.
+    Pending pending_;                     ///< The change that waits.
     std::map<std::string, JValue> schemas_;          ///< Per-daemon schemas.
     std::map<std::string, std::string> signing_keys_;   ///< Trusted signing keys.
     bool last_push_legacy_ = false;       ///< Latched when the legacy HMAC path is used.

@@ -1,5 +1,6 @@
 # istate daemon (REQ §7)
 set(DAEMON_SRC
+  src/change_guard.cpp
   src/config_service.cpp
   src/core.cpp
   src/device_ops.cpp
@@ -21,7 +22,7 @@ add_library(instr_istate_lib STATIC ${DAEMON_SRC})
 target_include_directories(instr_istate_lib PUBLIC include)
 # instr_alarm_ids carries the generated alarm-id header (§8): istate declares
 # its own alarms by id, from the same catalog every other component uses.
-target_link_libraries(instr_istate_lib PUBLIC instr_common instr_platform instr_transport instr_protos instr_ctrl instr_alarm_ids)
+target_link_libraries(instr_istate_lib PUBLIC instr_networkd_settings instr_common instr_platform instr_transport instr_protos instr_ctrl instr_alarm_ids)
 add_dependencies(instr_istate_lib alarm_gen_header)
 # The HQ link (§7.1): libcurl for artifact and backup transfers, libssl to tell
 # apart why a TLS connection was refused.

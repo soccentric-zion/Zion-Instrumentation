@@ -75,7 +75,16 @@ CommandTable build_istate_table(IstateCore* core)
                JValue arr = JValue::array();
                for (const auto& p : r.rejected) arr.push(JValue(p));
                out.set("rejected", arr);
+               out.set("change_id", JValue(r.change_id));
+               out.set("confirm_within_s", JValue(double(r.confirm_within_s)));
+               core->config_changed(daemon);
                return CommandResult::good(out.dump());
+           }});
+    t.add({"config-confirm", "keep a network change that would undo itself", {{"change_id", true, "id returned by config-set"}}, [core](const std::string& args) {
+               auto a = args_object(args);
+               if (!a.ok()) return CommandResult::from_error(a.error);
+               Error e = core->confirm_change((*a).get_string("change_id"), "istate-ctrl");
+               return e.ok() ? CommandResult::good("{\"confirmed\":true}") : CommandResult::from_error(e);
            }});
     t.add({"timeline", "ordered event timeline", {{"since_seq", false, "sequence"}}, [core](const std::string& args) {
                auto a = args_object(args);

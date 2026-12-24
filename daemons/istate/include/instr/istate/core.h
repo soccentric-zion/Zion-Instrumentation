@@ -335,6 +335,16 @@ class IstateCore
     /// @param daemon Daemon to push to.
     /// @return False when the spoke has no open session.
     bool deliver_config(const std::string& daemon);
+    /// @brief A stored config changed: push it, or leave it to tick_changes() when it waits for a confirmation.
+    /// @param daemon Daemon whose config changed.
+    void config_changed(const std::string& daemon);
+    /// @brief Keep a change that waits for its confirmation.
+    /// @param change_id Id from SetConfig.
+    /// @param actor Who confirms (audit).
+    /// @return ok(), or why it cannot be confirmed.
+    Error confirm_change(const std::string& change_id, const std::string& actor);
+    /// @brief Periodic work: send a waiting change, or undo it when its time is over.
+    void tick_changes();
     /// @brief Push the current config to every spoke with an open session.
     void deliver_config_all();
     /// @brief Revision of the config last delivered to a daemon (0 = never).
@@ -415,6 +425,9 @@ class IstateCore
     }
 
   private:
+    /// @brief Report what became of a change, and push the previous config when it was undone.
+    void change_event(const ConfigService::ChangeEvent& ev);
+
     IstateOptions opts_;              ///< Runtime options.
     IFileSystem& fs_;                  ///< Storage backend.
     platform::IPlatform& plat_;        ///< Platform (not owned).
@@ -434,6 +447,7 @@ class IstateCore
     TimeReconciler reconciler_;        ///< Wall-clock reconciliation.
     TimePolicyState time_policy_;      ///< Current time policy.
 
+    std::string undone_at_start_;      ///< Change that was pending when power was lost.
     mutable std::mutex config_mu_;     ///< Guards config_revisions_/config_acks_.
     std::map<std::string, uint64_t> config_revisions_;    ///< Delivered revision per daemon.
     std::map<std::string, ConfigAckState> config_acks_;   ///< Last ack per daemon.

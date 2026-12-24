@@ -28,6 +28,7 @@
 #include <set>
 
 #include "instr/alarms_gen.h"
+#include "instr/common/config_sink.h"
 #include "instr/common/daemon_skeleton.h"
 #include "instr/common/log.h"
 #include "instr/common/version_gen.h"
@@ -117,6 +118,14 @@ int main(int argc, char** argv)
         else { log.warning("istate", "no capability manifest installed — reporting no optional capabilities"); }
     }
 
+    // Refuse a bad document when it is set, not when its daemon reads it.
+    for (const auto& d : defaults)
+    {
+        auto schema = instr::load_daemon_schema(fs, root, d.first);
+        if (schema.ok()) { core.config_service().set_schema(d.first, *schema); }
+        else { log.warning("istate", "no JSON Schema installed for " + d.first + ": " + schema.error.str()); }
+    }
+
     auto table = build_istate_table(&core);
     std::string ctrl_path = args.socket_override.empty() ? run_dir + "/istate-ctrl.sock" : args.socket_override;
     instr::ctrl::CtrlServer ctrl(&table, ctrl_path);
@@ -188,6 +197,7 @@ int main(int argc, char** argv)
                 if (live) { log.info("istate", "all required daemons are up"); }
                 else { log.error("istate", "a required daemon is down; watchdog keep-alive suspended"); }
             }
+            core.tick_changes();
 
             // §6: "an alarm raised before the limit". A log line is not an alarm —
             // nobody is watching the journal on a fielded device, and the whole

@@ -992,6 +992,25 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
             core_.audit().append(req->actor(), "configuration-ui", "config_set", "{\"daemon\":\"" + req->daemon() + "\"}", core_.clock());
             core_.audit().persist();
             core_.timeline().append("config_change", req->actor(), "{\"daemon\":\"" + req->daemon() + "\"}", core_.clock());
+            reply->set_change_id(r.change_id);
+            reply->set_confirm_within_s(r.confirm_within_s);
+            core_.config_changed(req->daemon());
+        }
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: keep a change that would undo itself.
+    /// @param req Change id from SetConfig, and who confirms.
+    /// @param reply Ack; not ok when the change no longer waits or is not applied yet.
+    /// @return gRPC status.
+    grpc::Status ConfirmChange(grpc::ServerContext*, const istate::ConfirmChangeRequest* req, common::Ack* reply) override
+    {
+        const Error e = core_.confirm_change(req->change_id(), req->actor());
+        reply->set_ok(e.ok());
+        if (!e.ok())
+        {
+            reply->set_code(errc_name(e.code));
+            reply->set_message(e.message);
         }
         return grpc::Status::OK;
     }
@@ -1374,7 +1393,7 @@ class ApplicationApiImpl final : public istate::ApplicationApi::Service
         auto doc = core_.config_service().get(req->daemon());
         if (!doc.ok()) return grpc::Status(grpc::StatusCode::NOT_FOUND, doc.error.str());
         reply->set_daemon(req->daemon());
-        reply->set_yaml((*doc).to_yaml());
+        reply->set_yaml(without_secrets(*doc).to_yaml());
         for (const auto& kv : (*doc).origins()) (*reply->mutable_origins())[kv.first] = origin_name(kv.second);
         reply->set_schema_version(core_.pst().schema_version());
         return grpc::Status::OK;
@@ -1400,6 +1419,9 @@ class ApplicationApiImpl final : public istate::ApplicationApi::Service
             core_.audit().append(req->app(), "application", "config_set", detail, core_.clock());
             core_.audit().persist();
             core_.timeline().append("config_change", req->app(), detail, core_.clock());
+            reply->set_change_id(r.change_id);
+            reply->set_confirm_within_s(r.confirm_within_s);
+            core_.config_changed(req->daemon());
         }
         return grpc::Status::OK;
     }
@@ -1739,7 +1761,7 @@ bool HqClient::try_session()
                         log_.warning("istate", "config push verified by shared secret, not signature: provision an "
                                                "HQ signing key on this device");
                     // The spoke runs on what /pst now holds (R4).
-                    core_.deliver_config(hf.config_push().daemon());
+                    core_.config_changed(hf.config_push().daemon());
                 }
                 else
                 {

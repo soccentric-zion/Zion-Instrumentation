@@ -112,11 +112,24 @@ Error AuditLog::load()
 
 // ---------------- ConfigService ----------------
 
+/// @copydoc without_secrets
+ConfigDocument without_secrets(const ConfigDocument& doc)
+{
+    ConfigDocument out = doc;
+    for (const auto& kv : doc.values())
+    {
+        const std::string key = kv.first.substr(kv.first.rfind('.') + 1);
+        if ((key == "psk" || key == "preshared_key") && !doc.get_string(kv.first).empty()) out.set(kv.first, "********", doc.origin_of(kv.first));
+    }
+    return out;
+}
+
 /// @brief Load a daemon's effective config.
 /// @param daemon Daemon to read.
 /// @return The effective config, or an error.
 Result<ConfigDocument> ConfigService::get(const std::string& daemon) const
 {
+    std::lock_guard<std::mutex> lk(mu_);
     return pst_.load_config(daemon);
 }
 
@@ -125,8 +138,9 @@ Result<ConfigDocument> ConfigService::get(const std::string& daemon) const
 /// @return The drift report as JSON.
 std::string ConfigService::drift_report_json(const std::string& daemon) const
 {
-    auto doc = pst_.load_config(daemon);
+    auto doc = get(daemon);
     if (!doc.ok()) return "{}";
+    doc = Result<ConfigDocument>::good(without_secrets(*doc));
     JValue j = JValue::object();
     JValue vals = JValue::object();
     JValue origins = JValue::object();
@@ -166,60 +180,58 @@ std::string ConfigService::drift_report_json(const std::string& daemon) const
 ConfigService::SetResult ConfigService::set(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force)
 {
     SetResult res;
-    // Validate against the daemon's schema when one is registered.
+    std::lock_guard<std::mutex> lk(mu_);
+    // An incoming document may hold a part only, so `required` is checked on
+    // the merged one.
     auto sit = schemas_.find(daemon);
-    JValue schema = sit != schemas_.end() ? sit->second : JValue::object();
-    if (!schema.is_null() && schema.is_object() && schema.size() > 0)
-    {
-        auto j = json_from_yaml_text(yaml_text);
-        if (!j.ok())
-        {
-            res.error = j.error.str();
-            return res;
-        }
+    const JValue schema = sit != schemas_.end() && sit->second.is_object() ? sit->second : JValue::object();
+    JValue partial = JValue::object();
+    for (const auto& m : schema.members())
+        if (m.first != "required") partial.set(m.first, m.second);
+    auto refused = [&](const std::vector<std::string>& problems) {
+        res.error = "configuration rejected (" + daemon + "):";
+        for (const auto& p : problems) res.error += " " + p + ";";
+        return res;
+    };
+    auto violations = [](const JValue& rules, const JValue& doc) {
         std::vector<JsonValidator::Issue> issues;
-        if (!JsonValidator::validate(schema, *j, &issues))
-        {
-            std::string msg = "configuration rejected (" + daemon + "):";
-            for (const auto& is : issues) msg += " [" + is.path + "] " + is.message + ";";
-            res.error = msg;
-            return res;
-        }
-    }
-    auto current = pst_.load_config(daemon);
-    if (!current.ok())
+        std::vector<std::string> out;
+        if (rules.size() > 0 && !JsonValidator::validate(rules, doc, &issues))
+            for (const auto& is : issues) out.push_back("[" + is.path + "] " + is.message);
+        return out;
+    };
+    auto parsed = json_from_yaml_text(yaml_text);
+    if (!parsed.ok())
     {
-        // Missing config: start from parsed incoming.
-        auto fresh = ConfigDocument::parse(yaml_text, schema.is_object() ? schema : JValue::object(), daemon);
-        if (!fresh.ok())
-        {
-            res.error = fresh.error.str();
-            return res;
-        }
-        Error e = pst_.save_config(daemon, *fresh);
-        if (!e.ok())
-        {
-            res.error = e.str();
-            return res;
-        }
-        res.ok = true;
+        res.error = parsed.error.str();
         return res;
     }
-    auto incoming = ConfigDocument::parse(yaml_text, schema.is_object() ? schema : JValue::object(), daemon);
+    auto problems = violations(partial, *parsed);
+    if (!problems.empty()) return refused(problems);
+    auto incoming = ConfigDocument::parse(yaml_text, JValue::object(), daemon);
     if (!incoming.ok())
     {
         res.error = incoming.error.str();
         return res;
     }
-    res.rejected = (*current).merge_from(*incoming, origin, force);
-    Error e = pst_.save_config(daemon, *current);
-    if (!e.ok())
+
+    auto current = pst_.load_config(daemon);
+    ConfigDocument merged = current.ok() ? *current : *incoming;
+    if (current.ok()) res.rejected = merged.merge_from(*incoming, origin, force);
+    auto whole = json_from_yaml_text(merged.to_yaml());
+    if (!whole.ok())
     {
-        res.error = e.str();
+        res.error = whole.error.str();
         return res;
     }
-    res.ok = true;
-    return res;
+    problems = violations(schema, *whole);
+    auto rules = validators_.find(daemon);
+    if (problems.empty() && rules != validators_.end()) problems = rules->second(*whole);
+    if (!problems.empty()) return refused(problems);
+
+    SetResult saved = save(daemon, current.ok() ? &*current : nullptr, merged, origin);
+    saved.rejected = res.rejected;
+    return saved;
 }
 
 /// @brief Verify then apply a signed config push.
