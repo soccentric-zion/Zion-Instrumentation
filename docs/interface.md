@@ -15,7 +15,7 @@ Messages: `AlarmEvent`, `ActiveAlarm`, `AlarmSpokeFrame`, `AlarmHubFrame`
 
 ## backup.proto (package `instr.backup`)
 
-Messages: `BackupEvent`, `RestorePreviewEntry`, `BackupSpokeFrame`, `BackupHubFrame`
+Messages: `BackupEvent`, `RestorePreviewEntry`, `BackupSpokeFrame`, `BackupHubFrame`, `BackupFile`, `SnapshotRequest`, `SnapshotReply`, `CommitRestoreRequest`
 
 ### service `BackupHub`
 
@@ -23,6 +23,8 @@ Messages: `BackupEvent`, `RestorePreviewEntry`, `BackupSpokeFrame`, `BackupHubFr
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
 | `Channel` | `stream BackupSpokeFrame` | `BackupHubFrame` | client-stream |
+| `Snapshot` | `SnapshotRequest` | `SnapshotReply` | unary |
+| `CommitRestore` | `CommitRestoreRequest` | `common.Ack` | unary |
 
 ## common.proto (package `instr.common`)
 

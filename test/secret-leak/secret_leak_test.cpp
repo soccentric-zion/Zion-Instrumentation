@@ -27,6 +27,7 @@
 #include <gtest/gtest.h>
 
 #include "instr/backup/domain.h"
+#include "instr/istate/config_backup.h"
 #include "instr/common/filesystem.h"
 #include "instr/common/log.h"
 #include "telemetry.pb.h"
@@ -58,36 +59,29 @@ TEST(SecretLeak, LoggerRedactsSecretFieldsAndInlineValues)
     EXPECT_NE(all.find("SIM-1"), std::string::npos); // non-secrets pass
 }
 
-/// @brief Backup archives exclude key material and are sealed before leaving the device.
+/// @brief Backup archives hold configuration only, never keys or pairing data, and are encrypted.
 TEST(SecretLeak, BackupArchivesExcludeKeysAndEncrypt)
 {
     SimulatedFileSystem fs;
-    BackupOptions opts;
-    opts.device_serial = "SIM-1";
-    opts.hardware_revision = "rev-a";
-    opts.schema_version = "1";
-    opts.firmware_version = "1.0.0";
-    opts.identity_secret = "id-secret";
-    BackupEngine eng(fs, opts);
-    fs.write("/pst/system/networkd/config.yaml", "mode: dhcp\n");
+    istate::BudgetManager budgets(fs, "/pst");
+    istate::PstStore pst(fs, "/pst", budgets);
+    istate::ConfigBackup source(pst, fs);
+    ASSERT_TRUE(pst.write_protected("system/networkd/config.yaml", "mode: dhcp\n").ok());
     fs.write("/pst/system/networkd/wg-private.key", "WG-SECRET-KEY-DO-NOT-LEAK");
+    fs.write("/pst/system/networkd/wg-peer.yaml", "{\"hq\":1}");
+    fs.write("/pst/system/istate/hq-link.yaml", "device_key: HQ-CREDENTIAL");
     fs.write("/pst/factory/identity/.secret", "FACTORY-SECRET");
-    auto info = eng.create({"/pst"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    auto blob = fs.read("/pst/backup/" + info->name);
+    fs.write("/pst/webconfig/accounts.db", "ACCOUNT");
+    Snapshot snap;
+    auto files = source.snapshot();
+    ASSERT_TRUE(files.ok());
+    EXPECT_EQ(*files, (istate::ConfigBackup::Files{{"networkd/config.yaml", "mode: dhcp\n"}}));
+    snap.files = *files;
+    snap.key = *source.archive_key();
+    auto blob = BackupEngine::seal(snap, 1'700'000'000);
     ASSERT_TRUE(blob.ok());
-    // No secret material in the archive — encrypted AND excluded by policy.
-    EXPECT_EQ(blob->find("WG-SECRET-KEY-DO-NOT-LEAK"), std::string::npos);
-    EXPECT_EQ(blob->find("FACTORY-SECRET"), std::string::npos);
     EXPECT_EQ(blob->find("mode: dhcp"), std::string::npos); // ciphertext, not plain
-    // Decryption recovers exactly the portable config.
-    auto man = eng.read_manifest("/pst/backup/" + info->name);
-    ASSERT_TRUE(man.ok());
-    for (const auto& f : man->files)
-    {
-        EXPECT_EQ(f.find("wg-private"), std::string::npos);
-        EXPECT_EQ(f.find("factory/"), std::string::npos);
-    }
+    EXPECT_EQ(blob->find(snap.key), std::string::npos);
 }
 
 /// @brief Telemetry batches carry no credential-shaped data.

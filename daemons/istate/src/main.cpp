@@ -97,6 +97,7 @@ int main(int argc, char** argv)
 
     auto defaults = load_defaults(fs, root + "/usr/share/instrumentation/defaults");
     core.set_default_provider([defaults] { return defaults; });
+    core.config_backup().set_schemas([&fs, root](const std::string& daemon) { return instr::load_daemon_schema(fs, root, daemon); });
     // Capability manifest (§5.1): the board's descriptor is the source of
     // truth for what this target has, so istate reports honestly instead of
     // accepting a call it cannot serve.

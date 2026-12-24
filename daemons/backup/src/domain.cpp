@@ -15,7 +15,7 @@
 // ============================================================================
 /**
  * @file daemons/backup/src/domain.cpp
- * @brief backup domain implementation (REQ §7.10): tar archive build/restore, manifest, exclusions, identity-derived encryption, preview, and transactional restore.
+ * @brief backup domain logic: encrypted configuration archives, full validation before a restore, retention (REQ §7.10)
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
@@ -23,12 +23,13 @@
 
 #include "instr/backup/domain.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
+#include "instr/common/atomic_file.h"
 #include "instr/common/json.h"
-
-#include <algorithm>
-#include <sstream>
+#include "instr/common/tar.h"
 
 namespace instr
 {
@@ -39,10 +40,13 @@ namespace backup
 namespace domain
 {
 
+namespace
+{
+constexpr char kManifest[] = "__manifest__.json";
+constexpr size_t kSealOverhead = 256; // more than nonce and tag
+
 /// @brief Serialise a manifest to JSON.
-/// @param m Manifest to serialise.
-/// @return The manifest JSON text.
-static std::string manifest_json(const BackupManifest& m)
+std::string manifest_json(const BackupManifest& m)
 {
     JValue j = JValue::object();
     j.set("device_serial", JValue(m.device_serial));
@@ -50,331 +54,176 @@ static std::string manifest_json(const BackupManifest& m)
     j.set("schema_version", JValue(m.schema_version));
     j.set("firmware_version", JValue(m.firmware_version));
     j.set("created_unix_s", JValue(double(m.created_unix_s)));
-    JValue files = JValue::array();
-    for (const auto& f : m.files) files.push(JValue(f));
-    j.set("files", files);
     JValue sums = JValue::object();
     for (const auto& kv : m.sha256) sums.set(kv.first, JValue(kv.second));
     j.set("sha256", sums);
     return j.dump();
 }
 
-/// @brief Parse and validate a manifest JSON document.
-/// @param json Manifest JSON text.
-/// @return The parsed manifest, or an error.
-static Result<BackupManifest> parse_manifest(const std::string& json)
+/// @brief Creation time and collision number in a valid archive name.
+std::pair<int64_t, int> stamp_of(const std::string& name)
 {
-    auto j = json_parse(json);
-    if (!j.ok() || !(*j).is_object()) return Result<BackupManifest>::fail(Errc::InvalidArgument, "manifest must be a JSON object", "manifest");
+    char* end = nullptr;
+    const int64_t t = std::strtoll(name.c_str() + 7, &end, 10);
+    return {t, *end == '-' ? std::atoi(end + 1) : 0};
+}
+} // namespace
+
+bool BackupEngine::valid_name(const std::string& name)
+{
+    // backup-<seconds>[-<n>].abk
+    if (name.size() < 12 || name.size() > 48 || name.rfind("backup-", 0) != 0 || name.substr(name.size() - 4) != ".abk") return false;
+    const std::string mid = name.substr(7, name.size() - 11);
+    const size_t dash = mid.find('-');
+    auto digits = [](const std::string& s) { return !s.empty() && s.size() < 19 && s.find_first_not_of("0123456789") == std::string::npos; };
+    return dash == std::string::npos ? digits(mid) : digits(mid.substr(0, dash)) && digits(mid.substr(dash + 1));
+}
+
+Result<std::string> BackupEngine::seal(const Snapshot& snap, int64_t now_unix_s)
+{
+    using R = Result<std::string>;
+    // Configurations hold secrets such as Wi-Fi passphrases: encrypted, or not at all.
+    if (snap.key.size() != 32) return R::fail(Errc::Unavailable, "no archive key: refusing to write an unencrypted backup", "backup");
+    if (snap.files.empty()) return R::fail(Errc::NotFound, "there is no configuration to back up", "backup");
     BackupManifest m;
-    if (const JValue* v = (*j).find("device_serial")) m.device_serial = v->as_string();
-    if (const JValue* v = (*j).find("hardware_revision")) m.hardware_revision = v->as_string();
-    if (const JValue* v = (*j).find("schema_version")) m.schema_version = v->as_string();
-    if (const JValue* v = (*j).find("firmware_version")) m.firmware_version = v->as_string();
-    if (const JValue* v = (*j).find("created_unix_s")) m.created_unix_s = int64_t(v->as_number());
-    if (const JValue* v = (*j).find("files"))
-        for (const auto& f : v->items()) m.files.push_back(f.as_string());
-    if (const JValue* v = (*j).find("sha256"))
-        for (const auto& kv : v->members()) m.sha256[kv.first] = kv.second.as_string();
-    return Result<BackupManifest>::good(m);
-}
-
-/// @brief Decide whether a relative path is excluded (built-ins plus @p excludes).
-/// @param rel Relative path to test.
-/// @param excludes Configured exclusion patterns.
-/// @return True when excluded.
-bool BackupEngine::excluded_path(const std::string& rel, const std::vector<std::string>& excludes)
-{
-    // Identity is not portable: factory/ and WireGuard keys never in backups.
-    if (rel.rfind("factory/", 0) == 0) return true;
-    if (rel.find("wg-private.key") != std::string::npos) return true;
-    if (rel.find(".secret") != std::string::npos) return true;
-    for (const auto& e : excludes)
-        if (rel.rfind(e, 0) == 0) return true;
-    return false;
-}
-
-/// @brief Recursively collect (rel path, contents) pairs under a root.
-/// @param fs Filesystem to walk.
-/// @param root Root to collect under.
-/// @param rel Current relative path.
-/// @param excludes Exclusion patterns.
-/// @param out Receives (rel path, contents) pairs.
-static void collect(IFileSystem& fs, const std::string& root, const std::string& rel, const std::vector<std::string>& excludes, std::vector<std::pair<std::string, std::string>>* out)
-{
-    // rel is the path relative to root; out gets (relpath, content).
-    auto entries = fs.list_dir(root + (rel.empty() ? "" : "/" + rel));
-    if (!entries.ok()) return;
-    for (const auto& name : *entries)
-    {
-        std::string child_rel = rel.empty() ? name : rel + "/" + name;
-        std::string full = root + "/" + child_rel;
-        if (fs.exists(full))
-        {
-            if (!fs.list_dir(full).ok())
-            {
-                // Regular file (list_dir fails on files).
-                if (BackupEngine::excluded_path(child_rel, excludes)) continue;
-                auto content = fs.read(full);
-                if (content.ok()) out->emplace_back(child_rel, *content);
-            }
-            else { collect(fs, root, child_rel, excludes, out); }
-        }
-    }
-}
-
-/// @brief Derive the local archive key: HKDF over identity serial+secret.
-/// @return The identity-derived archive key.
-std::string BackupEngine::key_for_archive() const
-{
-    // Local archives: key derived from the factory-provisioned identity secret
-    // (HKDF-SHA256). The secret is device-class identity, NOT the per-board
-    // serial — so a replacement board can decrypt a config backup (the
-    // manifest serial then forces fresh enrollment); the WireGuard keys and
-    // factory/ are excluded unconditionally, so identity itself is never
-    // portable through a backup (REQ §7.10).
-    return crypto::hkdf_sha256(opts_.identity_secret, "arches-backup-v1", "local-archive-key", 32);
-}
-
-/// @brief Seal an archive with the local identity-derived key.
-/// @param tar_bytes Archive bytes to seal.
-/// @return The sealed bytes.
-std::string BackupEngine::encrypt_archive(const std::string& tar_bytes) const
-{
-    return crypto::aead_seal(key_for_archive(), tar_bytes, [](uint8_t* out, size_t n) { (void)crypto::random_bytes(out, n); });
-}
-
-/// @brief Decrypt a locally sealed archive.
-/// @param blob Sealed archive bytes.
-/// @return The decrypted archive, or an error.
-Result<tar::FileEntry> BackupEngine::decrypt_archive(const std::string& blob) const
-{
-    auto opened = crypto::aead_open(key_for_archive(), blob);
-    if (!opened.ok()) return Result<tar::FileEntry>::fail(opened.error);
-    tar::FileEntry e;
-    e.name = "archive.tar";
-    e.data = *opened;
-    return Result<tar::FileEntry>::good(e);
-}
-
-/// @brief Tar, hash and store an archive with its manifest.
-/// @param paths Paths to archive.
-/// @param excludes Extra exclusions.
-/// @param archive_dir Directory to store the archive.
-/// @param now_unix_s Creation time.
-/// @return Archive summary, or an error.
-Result<ArchiveInfo> BackupEngine::create(const std::vector<std::string>& paths, const std::vector<std::string>& excludes, const std::string& archive_dir, int64_t now_unix_s)
-{
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& p : paths) collect(fs_, p, "", excludes, &files);
-
-    BackupManifest m;
-    m.device_serial = opts_.device_serial;
-    m.hardware_revision = opts_.hardware_revision;
-    m.schema_version = opts_.schema_version;
-    m.firmware_version = opts_.firmware_version;
+    m.device_serial = snap.device_serial;
+    m.hardware_revision = snap.hardware_revision;
+    m.schema_version = snap.schema_version;
+    m.firmware_version = snap.firmware_version;
     m.created_unix_s = now_unix_s;
-    std::vector<tar::FileEntry> tar_files;
-    for (const auto& kv : files)
+    std::vector<tar::FileEntry> entries(1);
+    for (const auto& kv : snap.files)
     {
+        m.sha256[kv.first] = crypto::sha256(kv.second).hex();
         tar::FileEntry e;
         e.name = kv.first;
         e.data = kv.second;
+        e.mode = 0600;
         e.mtime = uint64_t(now_unix_s);
-        tar_files.push_back(e);
-        m.files.push_back(kv.first);
-        m.sha256[kv.first] = crypto::sha256(kv.second).hex();
+        entries.push_back(std::move(e));
     }
-    // Manifest travels inside the archive.
-    tar::FileEntry man;
-    man.name = "__manifest__.json";
-    man.data = manifest_json(m);
-    man.mtime = uint64_t(now_unix_s);
-    tar_files.push_back(man);
-
-    std::string tar_bytes = tar::write_ustar(tar_files);
-    if (tar_bytes.empty()) return Result<ArchiveInfo>::fail(Errc::InvalidArgument, "tar write failed (path too long?)", "create");
-    std::string blob = encrypt_archive(tar_bytes);
-    std::string name = "backup-" + std::to_string(now_unix_s) + ".abk";
-    std::string path = fs_.join(archive_dir, name);
-    Error e = fs_.write(path, blob);
-    if (!e.ok()) return Result<ArchiveInfo>::fail(e);
-
-    ArchiveInfo info;
-    info.name = name;
-    info.size_bytes = blob.size();
-    info.sha256 = crypto::sha256(blob).hex();
-    info.manifest = m;
-    return Result<ArchiveInfo>::good(info);
+    entries[0].name = kManifest;
+    entries[0].data = manifest_json(m);
+    entries[0].mtime = uint64_t(now_unix_s);
+    const std::string plain = tar::write_ustar(entries);
+    if (plain.empty()) return R::fail(Errc::InvalidArgument, "a file name is too long for the archive", "backup");
+    if (plain.size() + kSealOverhead > kMaxArchive) return R::fail(Errc::BudgetExceeded, "the configuration is too large to back up", "backup");
+    Error rng;
+    std::string blob = crypto::aead_seal(snap.key, plain, [&](uint8_t* out, size_t n) {
+        Error e = crypto::random_bytes(out, n);
+        if (!e.ok()) rng = e;
+    });
+    return rng.ok() ? R::good(std::move(blob)) : R::fail(rng);
 }
 
-/// @brief List archives in a directory.
-/// @param archive_dir Directory to scan.
-/// @return Archives found in the directory.
-std::vector<ArchiveInfo> BackupEngine::list(const std::string& archive_dir) const
+Result<OpenArchive> BackupEngine::open(const std::string& blob, const Snapshot& snap)
 {
-    std::vector<ArchiveInfo> out;
-    auto files = fs_.list_dir(archive_dir);
-    if (!files.ok()) return out;
-    for (const auto& f : *files)
+    using R = Result<OpenArchive>;
+    if (blob.size() > kMaxArchive) return R::fail(Errc::BudgetExceeded, "the archive is too large", "restore");
+    if (snap.key.size() != 32) return R::fail(Errc::Unavailable, "no archive key", "restore");
+    auto plain = crypto::aead_open(snap.key, blob);
+    if (!plain.ok()) return R::fail(Errc::Corrupt, "the archive is damaged, or was made by another device", "restore");
+    auto entries = tar::read_ustar(*plain);
+    if (!entries.ok()) return R::fail(entries.error);
+
+    OpenArchive a;
+    std::string manifest;
+    for (auto& e : *entries)
     {
-        if (f.rfind("backup-", 0) != 0) continue;
-        std::string path = fs_.join(archive_dir, f);
-        auto blob = fs_.read(path);
-        if (!blob.ok()) continue;
-        ArchiveInfo info;
-        info.name = f;
-        info.size_bytes = blob->size();
-        info.sha256 = crypto::sha256(*blob).hex();
-        auto man = read_manifest(path);
-        if (man.ok()) info.manifest = *man;
-        out.push_back(info);
+        const bool fresh = e.name == kManifest ? manifest.empty() : !a.files.count(e.name);
+        if (!fresh) return R::fail(Errc::Corrupt, "the archive holds " + e.name + " twice", "restore");
+        if (e.name == kManifest) manifest = std::move(e.data);
+        else a.files[e.name] = std::move(e.data);
     }
+    auto j = json_parse(manifest);
+    if (!j.ok() || !(*j).is_object() || !(*j).find("sha256")) return R::fail(Errc::Corrupt, "the archive has no manifest", "restore");
+    a.manifest.device_serial = (*j).get_string("device_serial");
+    a.manifest.hardware_revision = (*j).get_string("hardware_revision");
+    a.manifest.schema_version = (*j).get_string("schema_version");
+    a.manifest.firmware_version = (*j).get_string("firmware_version");
+    a.manifest.created_unix_s = int64_t((*j).get_number("created_unix_s"));
+    for (const auto& kv : (*j).find("sha256")->members()) a.manifest.sha256[kv.first] = kv.second.as_string();
+
+    if (a.files.empty()) return R::fail(Errc::Corrupt, "the archive is empty", "restore");
+    for (const auto& kv : a.files)
+    {
+        auto it = a.manifest.sha256.find(kv.first);
+        if (it == a.manifest.sha256.end()) return R::fail(Errc::Corrupt, kv.first + " is not in the manifest", "restore");
+        if (it->second != crypto::sha256(kv.second).hex()) return R::fail(Errc::Corrupt, kv.first + " does not match its checksum", "restore");
+    }
+    if (a.manifest.sha256.size() != a.files.size()) return R::fail(Errc::Corrupt, "files are missing from the archive", "restore");
+    if (a.manifest.hardware_revision != snap.hardware_revision) return R::fail(Errc::NotSupported, "the archive is for hardware revision '" + a.manifest.hardware_revision + "', this is '" + snap.hardware_revision + "'", "restore");
+    const int theirs = std::atoi(a.manifest.schema_version.c_str());
+    if (theirs < 1 || theirs > std::atoi(snap.schema_version.c_str())) return R::fail(Errc::VersionMismatch, "the archive has configuration schema " + a.manifest.schema_version + ", this system knows up to " + snap.schema_version, "restore");
+    return R::good(std::move(a));
+}
+
+std::vector<PreviewEntry> BackupEngine::preview(const OpenArchive& archive, const FileSet& current)
+{
+    std::vector<PreviewEntry> out;
+    for (const auto& kv : archive.files)
+    {
+        auto it = current.find(kv.first);
+        if (it == current.end()) out.push_back({kv.first, "add", std::to_string(kv.second.size()) + " bytes"});
+        else if (it->second == kv.second) out.push_back({kv.first, "unchanged", ""});
+        else out.push_back({kv.first, "replace", std::to_string(it->second.size()) + " bytes become " + std::to_string(kv.second.size())});
+    }
+    for (const auto& kv : current)
+        if (!archive.files.count(kv.first)) out.push_back({kv.first, "keep", "not in the archive"});
     return out;
 }
 
-/// @brief Read and verify an archive's manifest.
-/// @param archive_path Archive to inspect.
-/// @return The embedded manifest, or an error.
-Result<BackupManifest> BackupEngine::read_manifest(const std::string& archive_path) const
+Result<ArchiveInfo> BackupEngine::create(const Snapshot& snap, int64_t now_unix_s, uint32_t retain)
 {
-    auto blob = fs_.read(archive_path);
-    if (!blob.ok()) return Result<BackupManifest>::fail(blob.error);
-    auto tar_entry = decrypt_archive(*blob);
-    if (!tar_entry.ok()) return Result<BackupManifest>::fail(tar_entry.error);
-    auto entries = tar::read_ustar(tar_entry->data);
-    if (!entries.ok()) return Result<BackupManifest>::fail(entries.error);
-    for (const auto& e : *entries)
-        if (e.name == "__manifest__.json") return parse_manifest(e.data);
-    return Result<BackupManifest>::fail(Errc::Corrupt, "archive has no manifest", archive_path);
+    using R = Result<ArchiveInfo>;
+    if (now_unix_s < 0) now_unix_s = 0;
+    auto blob = seal(snap, now_unix_s);
+    if (!blob.ok()) return R::fail(blob.error);
+    ArchiveInfo info;
+    info.created_unix_s = now_unix_s;
+    info.size_bytes = blob->size();
+    info.sha256 = crypto::sha256(*blob).hex();
+    info.name = "backup-" + std::to_string(now_unix_s) + ".abk";
+    for (int n = 1; fs_.exists(fs_.join(dir_, info.name)); ++n) info.name = "backup-" + std::to_string(now_unix_s) + "-" + std::to_string(n) + ".abk";
+    Error e = AtomicFile::write(fs_, fs_.join(dir_, info.name), *blob);
+    if (!e.ok()) return R::fail(e);
+    prune(retain, snap.budget_bytes);
+    return R::good(std::move(info));
 }
 
-/// @brief Compute what a restore would change before committing.
-/// @param archive_path Archive to preview.
-/// @param restore_roots Roots restores may touch.
-/// @return The preview, or an error.
-Result<BackupEngine::RestorePreview> BackupEngine::restore_preview(const std::string& archive_path, const std::vector<std::string>& restore_roots)
+Result<std::string> BackupEngine::read(const std::string& name) const
 {
-    auto blob = fs_.read(archive_path);
-    if (!blob.ok()) return Result<RestorePreview>::fail(blob.error);
-    auto tar_entry = decrypt_archive(*blob);
-    if (!tar_entry.ok()) return Result<RestorePreview>::fail(tar_entry.error);
-    auto entries = tar::read_ustar(tar_entry->data);
-    if (!entries.ok()) return Result<RestorePreview>::fail(entries.error);
-
-    RestorePreview out;
-    BackupManifest m;
-    std::map<std::string, std::string> incoming;
-    for (const auto& e : *entries)
-    {
-        if (e.name == "__manifest__.json")
-        {
-            auto mres = parse_manifest(e.data);
-            if (!mres.ok()) return Result<RestorePreview>::fail(mres.error);
-            m = *mres;
-            continue;
-        }
-        incoming[e.name] = e.data;
-    }
-    if (m.files.empty() && incoming.empty()) return Result<RestorePreview>::fail(Errc::Corrupt, "archive has no manifest", archive_path);
-
-    // Compatibility: hardware revision and schema version must match; a
-    // replacement board forces fresh enrollment after config restore.
-    out.replacement_board = m.device_serial != opts_.device_serial;
-    if (m.hardware_revision != opts_.hardware_revision)
-        out.compatibility = Compatibility::HardwareMismatch;
-    else if (m.schema_version != opts_.schema_version)
-        out.compatibility = Compatibility::SchemaMismatch;
-
-    std::map<std::string, std::string> current;
-    for (const auto& root : restore_roots)
-    {
-        std::vector<std::pair<std::string, std::string>> files;
-        collect(fs_, root, "", {}, &files);
-        for (const auto& kv : files) current[kv.first] = kv.second;
-    }
-    for (const auto& kv : incoming)
-    {
-        PreviewEntry e;
-        e.path = kv.first;
-        auto it = current.find(kv.first);
-        if (it == current.end())
-        {
-            e.action = "add";
-            e.detail = std::to_string(kv.second.size()) + " bytes";
-        }
-        else if (it->second == kv.second) { e.action = "unchanged"; }
-        else
-        {
-            e.action = "replace";
-            e.detail = "current " + std::to_string(it->second.size()) + " bytes → archive " + std::to_string(kv.second.size()) + " bytes";
-        }
-        out.entries.push_back(e);
-    }
-    for (const auto& kv : current)
-    {
-        if (!incoming.count(kv.first))
-        {
-            PreviewEntry e;
-            e.path = kv.first;
-            e.action = "delete";
-            e.detail = "not present in archive";
-            out.entries.push_back(e);
-        }
-    }
-    return Result<RestorePreview>::good(std::move(out));
+    if (!valid_name(name)) return Result<std::string>::fail(Errc::InvalidArgument, "not an archive name", "backup");
+    return fs_.read(fs_.join(dir_, name));
 }
 
-/// @brief Transactional restore: stage, verify every hash, then commit.
-/// @param archive_path Archive to restore.
-/// @param commit istate-directed commit callback.
-/// @return Number of entries committed, or an error (prior state intact).
-Result<size_t> BackupEngine::restore_commit(const std::string& archive_path, const CommitFn& commit)
+std::vector<ArchiveInfo> BackupEngine::list() const
 {
-    auto blob = fs_.read(archive_path);
-    if (!blob.ok()) return Result<size_t>::fail(blob.error);
-    auto tar_entry = decrypt_archive(*blob);
-    if (!tar_entry.ok()) return Result<size_t>::fail(tar_entry.error);
-    auto entries = tar::read_ustar(tar_entry->data);
-    if (!entries.ok()) return Result<size_t>::fail(entries.error);
-
-    // Stage + verify every hash before committing anything (transactional).
-    std::vector<tar::FileEntry> staged;
-    std::string manifest_json_str;
-    for (const auto& e : *entries)
+    std::vector<ArchiveInfo> out;
+    auto names = fs_.list_dir(dir_);
+    if (!names.ok()) return out;
+    for (const auto& n : *names)
     {
-        if (e.name == "__manifest__.json")
-        {
-            manifest_json_str = e.data;
-            continue;
-        }
-        auto mres = parse_manifest(manifest_json_str.empty() ? "{}" : manifest_json_str);
-        if (mres.ok())
-        {
-            auto it = mres->sha256.find(e.name);
-            if (it != mres->sha256.end() && it->second != crypto::sha256(e.data).hex()) return Result<size_t>::fail(Errc::Corrupt, "file integrity failed: " + e.name, archive_path);
-        }
-        staged.push_back(e);
+        auto blob = read(n);
+        if (!blob.ok()) continue;
+        out.push_back({n, blob->size(), crypto::sha256(*blob).hex(), stamp_of(n).first});
     }
-    if (manifest_json_str.empty()) return Result<size_t>::fail(Errc::Corrupt, "archive has no manifest", archive_path);
-    // Commit everything (completes fully or leaves prior state intact — the
-    // commit callback is istate-directed and transactional).
-    Error e = commit(staged);
-    if (!e.ok()) return Result<size_t>::fail(e);
-    return Result<size_t>::good(staged.size());
+    std::sort(out.begin(), out.end(), [](const ArchiveInfo& a, const ArchiveInfo& b) { return stamp_of(a.name) > stamp_of(b.name); });
+    return out;
 }
 
-} // namespace domain
-} // namespace backup
-} // namespace instr
-namespace instr
+void BackupEngine::prune(uint32_t retain, uint64_t budget_bytes)
 {
-/// @brief Backup daemon: encrypted archives, restore and reset (§7.10).
-namespace backup
-{
-/// @brief Pure domain logic for this daemon: no transport, no sockets, fully unit-testable.
-namespace domain
-{
+    uint64_t used = 0;
+    size_t kept = 0;
+    for (const auto& a : list())
+    {
+        used += a.size_bytes;
+        const bool fits = kept < retain && (budget_bytes == 0 || used <= budget_bytes);
+        if (kept == 0 || fits) ++kept;
+        else (void)fs_.remove(fs_.join(dir_, a.name), false);
+    }
+}
 
 // Sealed-box to HQ's public key (§7.10). See the header for the layout and
 // why the ephemeral key matters.

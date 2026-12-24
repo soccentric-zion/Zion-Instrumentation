@@ -201,6 +201,14 @@ class ConfigService
     ChangeEvent check_change();
     /// @brief True when the pending change should be sent to its daemon now.
     bool delivery_due() const;
+    /// @brief Replace several documents at once, for a restore from a backup.
+    ///
+    /// Guarded settings that can cut the connection are undone like a change
+    /// from HQ: by themselves, when they do not work out. Nobody has to confirm.
+    /// @param documents New documents, by daemon.
+    /// @param store Writes them all, or none.
+    /// @return The result, with a change id when guarded settings are on trial.
+    SetResult replace(const std::map<std::string, ConfigDocument>& documents, const std::function<Error()>& store);
     /// @brief Forget a pending change; for resets, which replace every document.
     void drop_pending_change();
     /// @}
@@ -273,7 +281,8 @@ class ConfigService
         uint64_t revision = 0;              ///< Delivery that carries it, 0 = not sent.
         bool applied = false;               ///< The daemon has applied it.
     };
-    SetResult save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin);
+    /// @param store Writes the new document; it may write others with it.
+    SetResult save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin, const std::function<Error()>& store);
     ChangeEvent undo(const std::string& reason);
     Error forget();
 

@@ -23,11 +23,130 @@
 
 #include "instr/backup/daemon.h"
 
+#include <chrono>
+
 namespace instr
 {
 /// @brief Backup daemon: encrypted archives, restore and reset (§7.10).
 namespace backup
 {
+
+// ---------------- BackupCore ----------------
+
+Error BackupCore::apply_config(const ConfigDocument& doc)
+{
+    Config c;
+    c.enabled = doc.get_bool("enabled", true);
+    c.schedule_enabled = doc.get_bool("schedule_enabled", false);
+    c.schedule_interval_s = double(doc.get_int("schedule_interval_s", 86400));
+    const int64_t retain = doc.get_int("retain_archives", 5);
+    if (c.schedule_interval_s < 60) return Error::make(Errc::InvalidArgument, "schedule_interval_s must be >= 60", "backup config");
+    if (retain < 1 || retain > 1000) return Error::make(Errc::InvalidArgument, "retain_archives must be 1 to 1000", "backup config");
+    c.retain_archives = uint32_t(retain);
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_ = c;
+    return Error::none();
+}
+
+BackupCore::Config BackupCore::config() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return cfg_;
+}
+
+Error BackupCore::set_schedule(bool enabled, double interval_s)
+{
+    if (!(interval_s >= 60)) return Error::make(Errc::InvalidArgument, "interval_s must be >= 60", "schedule-set");
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_.schedule_enabled = enabled;
+    cfg_.schedule_interval_s = interval_s;
+    return Error::none();
+}
+
+void BackupCore::set_istate(SnapshotFn snapshot, CommitFn commit)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    snapshot_ = std::move(snapshot);
+    commit_ = std::move(commit);
+}
+
+void BackupCore::set_event_sink(std::function<void(const std::string&, const std::string&, bool, const std::string&)> f)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    sink_ = std::move(f);
+}
+
+void BackupCore::emit(const std::string& action, const std::string& archive, const Error& e)
+{
+    decltype(sink_) f;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        f = sink_;
+    }
+    if (f) f(action, archive, e.ok(), e.ok() ? "" : e.message);
+}
+
+Result<Snapshot> BackupCore::snapshot()
+{
+    SnapshotFn f;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        f = snapshot_;
+    }
+    return f ? f() : Result<Snapshot>::fail(Errc::Unavailable, "istate is not connected", "backup");
+}
+
+Result<ArchiveInfo> BackupCore::create(const std::string& reason)
+{
+    std::lock_guard<std::mutex> one(work_mu_);
+    auto snap = snapshot();
+    auto r = snap.ok() ? engine_.create(*snap, ts_.wall_ns() / 1'000'000'000ll, config().retain_archives) : Result<ArchiveInfo>::fail(snap.error);
+    emit(reason, r->name, r.error);
+    return r;
+}
+
+void BackupCore::run_schedule()
+{
+    const Config c = config();
+    if (!c.enabled || !c.schedule_enabled) return;
+    const auto have = engine_.list();
+    // By the age of the newest archive, not by uptime: a device that restarts
+    // every day still gets its backups. A newest archive from the future means
+    // the clock is not set yet; wait for it.
+    if (!have.empty() && double(ts_.wall_ns() / 1'000'000'000ll - have.front().created_unix_s) < c.schedule_interval_s) return;
+    (void)create("scheduled");
+}
+
+Result<OpenArchive> BackupCore::check(const std::string& name, FileSet* current)
+{
+    auto blob = engine_.read(name);
+    if (!blob.ok()) return Result<OpenArchive>::fail(blob.error);
+    auto snap = snapshot();
+    if (!snap.ok()) return Result<OpenArchive>::fail(snap.error);
+    if (current) *current = snap->files;
+    return BackupEngine::open(*blob, *snap);
+}
+
+Result<size_t> BackupCore::restore(const std::string& blob, const std::string& name)
+{
+    std::lock_guard<std::mutex> one(work_mu_);
+    auto snap = snapshot();
+    auto archive = snap.ok() ? BackupEngine::open(blob, *snap) : Result<OpenArchive>::fail(snap.error);
+    Error e = archive.error;
+    if (e.ok())
+    {
+        CommitFn f;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            f = commit_;
+        }
+        e = f ? f(*archive) : Error::make(Errc::Unavailable, "istate is not connected", "restore");
+    }
+    emit(e.ok() ? "restore_commit" : "restore_failed", name, e);
+    return e.ok() ? Result<size_t>::good(archive->files.size()) : Result<size_t>::fail(e);
+}
+
+// ---------------- command table ----------------
 
 /// @brief Render archive metadata as JSON.
 /// @param i Archive to render.
@@ -38,10 +157,7 @@ static JValue info_json(const ArchiveInfo& i)
     o.set("name", JValue(i.name));
     o.set("size_bytes", JValue(double(i.size_bytes)));
     o.set("sha256", JValue(i.sha256));
-    o.set("device_serial", JValue(i.manifest.device_serial));
-    o.set("schema_version", JValue(i.manifest.schema_version));
-    o.set("firmware_version", JValue(i.manifest.firmware_version));
-    o.set("files", JValue(double(i.manifest.files.size())));
+    o.set("created_unix_s", JValue(double(i.created_unix_s)));
     return o;
 }
 
@@ -50,99 +166,86 @@ static JValue info_json(const ArchiveInfo& i)
 /// @return The command table.
 CommandTable build_backup_table(BackupCore* core)
 {
+    const ArgSpec name_arg{"name", true, "archive name"};
+    auto name_of = [](const std::string& args) {
+        auto a = args_object(args);
+        return a.ok() ? (*a).get_string("name") : std::string();
+    };
+    auto restored = [](const Result<size_t>& r) {
+        if (!r.ok()) return CommandResult::from_error(r.error);
+        JValue o = JValue::object();
+        o.set("restored_files", JValue(double(*r)));
+        return CommandResult::good(o);
+    };
     CommandTable t;
-    t.add({"create", "snapshot the configured paths into an encrypted archive", {{"excludes", false, "comma-separated path prefixes"}}, [core](const std::string& args) {
-               auto a = args_object(args);
-               std::vector<std::string> excludes;
-               if (a.ok())
-               {
-                   std::string ex = (*a).get_string("excludes");
-                   size_t pos = 0;
-                   while (pos < ex.size())
-                   {
-                       size_t c = ex.find(',', pos);
-                       if (c == std::string::npos) c = ex.size();
-                       if (c > pos) excludes.push_back(ex.substr(pos, c - pos));
-                       pos = c + 1;
-                   }
-               }
-               int64_t now = core->clock().wall_ns() / 1'000'000'000ll;
-               auto r = core->engine().create({"/pst/system"}, excludes, core->archive_dir(), now);
-               if (!r.ok())
-               {
-                   core->emit_event("create", "", false, r.error.str());
-                   return CommandResult::from_error(r.error);
-               }
-               core->emit_event("create", r->name, true, "");
-               return CommandResult::good(info_json(*r));
+    t.add({"create", "back up the configuration into an encrypted archive", {}, [core](const std::string&) {
+               auto r = core->create("create");
+               return r.ok() ? CommandResult::good(info_json(*r)) : CommandResult::from_error(r.error);
            }});
-    t.add({"list", "list local archives", {}, [core](const std::string&) {
+    t.add({"list", "list local archives, newest first", {}, [core](const std::string&) {
                JValue arr = JValue::array();
-               for (const auto& i : core->engine().list(core->archive_dir())) arr.push(info_json(i));
-               return CommandResult::good(arr.dump());
+               for (const auto& i : core->engine().list()) arr.push(info_json(i));
+               return CommandResult::good(arr);
            }});
-    t.add({"verify", "verify an archive manifest and integrity", {{"name", true, "archive name"}}, [core](const std::string& args) {
-               auto a = args_object(args);
-               if (!a.ok()) return CommandResult::from_error(a.error);
-               auto m = core->engine().read_manifest(core->archive_dir() + "/" + (*a).get_string("name"));
-               if (!m.ok()) return CommandResult::from_error(m.error);
+    t.add({"verify", "check an archive completely", {name_arg}, [=](const std::string& args) {
+               auto r = core->check(name_of(args));
+               if (!r.ok()) return CommandResult::from_error(r.error);
                JValue o = JValue::object();
                o.set("verified", JValue(true));
-               o.set("files", JValue(double(m->files.size())));
-               o.set("created_unix_s", JValue(double(m->created_unix_s)));
-               return CommandResult::good(o.dump());
+               o.set("files", JValue(double(r->files.size())));
+               o.set("created_unix_s", JValue(double(r->manifest.created_unix_s)));
+               o.set("device_serial", JValue(r->manifest.device_serial));
+               o.set("schema_version", JValue(r->manifest.schema_version));
+               o.set("firmware_version", JValue(r->manifest.firmware_version));
+               return CommandResult::good(o);
            }});
-    t.add({"preview", "restore preview: what will change before committing", {{"name", true, "archive name"}}, [core](const std::string& args) {
-               auto a = args_object(args);
-               if (!a.ok()) return CommandResult::from_error(a.error);
-               auto p = core->engine().restore_preview(core->archive_dir() + "/" + (*a).get_string("name"), core->restore_roots());
-               if (!p.ok()) return CommandResult::from_error(p.error);
-               JValue o = JValue::object();
-               o.set("compatibility", JValue(p->compatibility == BackupEngine::Compatibility::Ok ? "ok" : p->compatibility == BackupEngine::Compatibility::HardwareMismatch ? "hardware-mismatch" : "schema-mismatch"));
-               o.set("replacement_board", JValue(p->replacement_board));
+    t.add({"preview", "what restoring an archive would change", {name_arg}, [=](const std::string& args) {
+               FileSet current;
+               auto r = core->check(name_of(args), &current);
+               if (!r.ok()) return CommandResult::from_error(r.error);
                JValue arr = JValue::array();
-               for (const auto& e : p->entries)
+               for (const auto& e : BackupEngine::preview(*r, current))
                {
-                   JValue evo = JValue::object();
-                   evo.set("path", JValue(e.path));
-                   evo.set("action", JValue(e.action));
-                   evo.set("detail", JValue(e.detail));
-                   arr.push(evo);
+                   JValue v = JValue::object();
+                   v.set("path", JValue(e.path));
+                   v.set("action", JValue(e.action));
+                   v.set("detail", JValue(e.detail));
+                   arr.push(v);
                }
-               o.set("entries", arr);
-               return CommandResult::good(o.dump());
-           }});
-    t.add({"restore", "transactional restore: completes fully or leaves prior state", {{"name", true, "archive name"}}, [core](const std::string& args) {
-               auto a = args_object(args);
-               if (!a.ok()) return CommandResult::from_error(a.error);
-               std::string name = (*a).get_string("name");
-               auto r = core->engine().restore_commit(core->archive_dir() + "/" + name, [core](const std::vector<tar::FileEntry>& files) {
-                   if (core->has_commit_fn()) return core->commit(files);
-                   // No istate wiring (unit-test mode): refuse rather than
-                   // write /pst silently (R4: istate is the sole writer).
-                   return Error::make(Errc::Unavailable, "restore commit requires istate direction", "restore");
-               });
-               if (!r.ok())
-               {
-                   core->emit_event("restore_failed", name, false, r.error.str());
-                   return CommandResult::from_error(r.error);
-               }
-               core->emit_event("restore_commit", name, true, "");
                JValue o = JValue::object();
-               o.set("restored_files", JValue(double(*r)));
-               return CommandResult::good(o.dump());
+               o.set("entries", arr);
+               return CommandResult::good(o);
+           }});
+    t.add({"restore", "restore an archive: completely, or not at all", {name_arg}, [=](const std::string& args) {
+               const std::string name = name_of(args);
+               auto blob = core->engine().read(name);
+               return blob.ok() ? restored(core->restore(*blob, name)) : CommandResult::from_error(blob.error);
+           }});
+    t.add({"export", "an archive as base64", {name_arg}, [=](const std::string& args) {
+               auto blob = core->engine().read(name_of(args));
+               if (!blob.ok()) return CommandResult::from_error(blob.error);
+               JValue o = JValue::object();
+               o.set("data", JValue(crypto::base64_encode(*blob)));
+               return CommandResult::good(o);
+           }});
+    t.add({"restore-data", "restore an archive given as base64", {{"data", true, "archive, base64"}}, [=](const std::string& args) {
+               auto a = args_object(args);
+               auto blob = crypto::base64_decode(a.ok() ? (*a).get_string("data") : "");
+               if (!blob.ok() || blob->empty()) return CommandResult::err(Errc::InvalidArgument, "data is not base64");
+               return restored(core->restore(*blob, "hq"));
            }});
     t.add({"schedule-get", "show the backup schedule", {}, [core](const std::string&) {
+               const auto c = core->config();
                JValue o = JValue::object();
-               o.set("enabled", JValue(core->schedule_enabled()));
-               o.set("interval_s", JValue(double(core->schedule_interval_s())));
-               return CommandResult::good(o.dump());
+               o.set("enabled", JValue(c.schedule_enabled));
+               o.set("interval_s", JValue(c.schedule_interval_s));
+               return CommandResult::good(o);
            }});
     t.add({"schedule-set", "set the schedule (runtime; config via istate)", {{"enabled", true, "true|false"}, {"interval_s", true, "seconds"}}, [core](const std::string& args) {
                auto a = args_object(args);
                if (!a.ok()) return CommandResult::from_error(a.error);
-               core->set_schedule((*a).get_bool("enabled"), (*a).get_number("interval_s", 0));
-               return CommandResult::good(std::string("{\"set\":true}"));
+               Error e = core->set_schedule((*a).get_bool("enabled"), (*a).get_number("interval_s", 0));
+               return e.ok() ? CommandResult::good(std::string("{\"set\":true}")) : CommandResult::from_error(e);
            }});
     return t;
 }
@@ -160,7 +263,7 @@ BackupSpoke::BackupSpoke(BackupCore* core, Logger* log, const CommandTable* tabl
     o.target = hub_target;
     o.daemon = "backup";
     o.build_version = build_version;
-    o.capabilities = {"snapshot", "restore-preview", "transactional-restore", "encryption"};
+    o.capabilities = {"snapshot", "restore-preview", "transactional-restore", "encryption", "export"};
     channel_ = std::make_unique<ChannelT>(std::move(o), *log);
     channel_->set_hub_handler([this](const backup::BackupHubFrame& hf) {
         if (hf.has_command())
@@ -169,6 +272,40 @@ BackupSpoke::BackupSpoke(BackupCore* core, Logger* log, const CommandTable* tabl
             channel_->send_ack(ack);
         }
     });
+    hub_ = backup::BackupHub::NewStub(grpc::CreateChannel(hub_target, grpc::InsecureChannelCredentials()));
+    core_->set_istate(
+        [this] {
+            grpc::ClientContext ctx;
+            ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+            backup::SnapshotReply r;
+            const grpc::Status st = hub_->Snapshot(&ctx, backup::SnapshotRequest(), &r);
+            if (!st.ok()) return Result<Snapshot>::fail(Errc::Unavailable, "istate gave no snapshot: " + st.error_message(), "backup");
+            Snapshot s;
+            for (const auto& f : r.files()) s.files[f.name()] = f.data();
+            s.key = r.key();
+            s.device_serial = r.device_serial();
+            s.hardware_revision = r.hardware_revision();
+            s.schema_version = r.schema_version();
+            s.firmware_version = r.firmware_version();
+            s.budget_bytes = r.budget_bytes();
+            return Result<Snapshot>::good(std::move(s));
+        },
+        [this](const OpenArchive& a) {
+            grpc::ClientContext ctx;
+            ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(60));
+            backup::CommitRestoreRequest q;
+            for (const auto& kv : a.files)
+            {
+                auto* f = q.add_files();
+                f->set_name(kv.first);
+                f->set_data(kv.second);
+            }
+            q.set_schema_version(a.manifest.schema_version);
+            common::Ack r;
+            const grpc::Status st = hub_->CommitRestore(&ctx, q, &r);
+            if (!st.ok()) return Error::make(Errc::Unavailable, "istate did not answer: " + st.error_message(), "restore");
+            return r.ok() ? Error::none() : Error::make(Errc::InvalidArgument, r.message(), "restore");
+        });
     core_->set_event_sink([this](const std::string& action, const std::string& archive, bool ok, const std::string& err) { send_event(action, archive, "{}", ok, err); });
     // Until a schema is installed, deliveries still apply — just unvalidated.
     // A packaging slip must not leave a daemon running unconfigured (R10).

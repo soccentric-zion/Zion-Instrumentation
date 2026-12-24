@@ -43,8 +43,9 @@ constexpr uint64_t kSecond = 1'000'000'000ull;
 /// @param before Document in force, null when there is none.
 /// @param after Valid document to store.
 /// @param origin Who set it.
+/// @param store Writes the document.
 /// @return The result, with a change id when it waits.
-ConfigService::SetResult ConfigService::save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin)
+ConfigService::SetResult ConfigService::save(const std::string& daemon, const ConfigDocument* before, const ConfigDocument& after, Origin origin, const std::function<Error()>& store)
 {
     SetResult res;
     Pending next = pending_;
@@ -87,7 +88,7 @@ ConfigService::SetResult ConfigService::save(const std::string& daemon, const Co
         }
         pending_ = next;
     }
-    Error e = pst_.save_config(daemon, after);
+    Error e = store();
     if (!e.ok())
     {
         res.error = e.str();
@@ -208,6 +209,39 @@ bool ConfigService::delivery_due() const
 {
     std::lock_guard<std::mutex> lk(mu_);
     return !pending_.id.empty() && pending_.revision == 0 && clock_->mono_ns() >= pending_.deliver_at_ns;
+}
+
+/// @copydoc replace
+ConfigService::SetResult ConfigService::replace(const std::map<std::string, ConfigDocument>& documents, const std::function<Error()>& store)
+{
+    SetResult res;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!pending_.id.empty())
+    {
+        res.error = "a network change is waiting for its confirmation; confirm it or let it expire first";
+        return res;
+    }
+    for (const auto& kv : documents)
+    {
+        auto rules = validators_.find(kv.first);
+        if (rules == validators_.end()) continue;
+        auto j = json_from_yaml_text(kv.second.to_yaml());
+        const auto problems = j.ok() ? rules->second(*j) : std::vector<std::string>{j.error.str()};
+        if (problems.empty()) continue;
+        res.error = "configuration rejected (" + kv.first + "):";
+        for (const auto& p : problems) res.error += " " + p + ";";
+        return res;
+    }
+    auto guarded = documents.find(guarded_);
+    if (guarded != documents.end())
+    {
+        auto before = pst_.load_config(guarded_);
+        return save(guarded_, before.ok() ? &*before : nullptr, guarded->second, Origin::Hq, store);
+    }
+    const Error e = store();
+    res.ok = e.ok();
+    if (!e.ok()) res.error = e.message;
+    return res;
 }
 
 /// @copydoc drop_pending_change

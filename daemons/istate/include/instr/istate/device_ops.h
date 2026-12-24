@@ -67,6 +67,17 @@ class DeviceOps
     /// @brief True from acceptance until the update has ended.
     bool updating() const;
 
+    /// @brief Make a backup and put a copy where istate can send it from.
+    ///
+    /// The archive is encrypted with a key that never leaves the device.
+    /// @param path File to write (0600), for example in the transfer directory. The caller deletes it.
+    /// @return The archive's name.
+    Result<std::string> take_backup(const std::string& path);
+    /// @brief Restore a downloaded backup: everything is checked first, then all of it applied or nothing.
+    /// @param path The archive. The caller deletes it.
+    /// @return ok(), or why nothing was changed.
+    Error restore(const std::string& path);
+
   private:
     IstateCore& core_;    ///< Hub core.
     UpdateFlow flow_;     ///< The update in progress.

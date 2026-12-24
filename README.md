@@ -188,7 +188,7 @@ telemetry batches, OTA progress, log tail), unary otherwise.
 | `logmanager` | journal and `app.log` collection, bundles, live tail |
 | `telemetry` | metrics, health score, northbound batches |
 | `ota` | client of Zion-OTA-Agent: status, upload, install, reboot, confirm, rollback |
-| `backup` | encrypted snapshot/restore of /pst, device identity excluded |
+| `backup` | encrypted archives of the configuration (no keys, no HQ pairing, no accounts); all-or-nothing restore |
 
 ### istate ↔ Configuration
 
@@ -285,7 +285,7 @@ full coverage, help and shell completion for free:
 istate_ctrl status | spokes | config-get --daemon monitord | timeline | budgets | audit
 alarm_ctrl list | raise id=0x1_04_1_0007 owner=app
 ota_ctrl status | inspect | install | cancel | reboot | confirm | rollback | discard
-backup_ctrl create | preview --name <archive> | restore --name <archive>
+backup_ctrl create | list | verify --name <archive> | preview --name <archive> | restore --name <archive>
 network_ctrl status | ssh-open operator=alice ttl_s=600 | tunnel-status
 monitor_ctrl status | sample-once | wear
 hardware_ctrl list-devices | check-all | gpio-set device=gpio-1 value=true

@@ -22,7 +22,10 @@
  */
 
 #pragma once
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
 
 #include "instr/backup/domain.h"
 #include "instr/common/command_table.h"
@@ -39,162 +42,88 @@ namespace backup
 using namespace domain;
 using namespace instr::transport;
 
-/// @brief Backup domain core: engine wrapper, config, schedule and event routing.
+/// @brief Backup core: configuration, and the two calls only istate can answer.
+///
+/// This daemon cannot read /pst/system and does not write it: istate hands out
+/// the configuration and puts a checked one back (R4).
 class BackupCore
 {
   public:
-    /// @brief Bind the core to storage, options and a clock.
+    /// @brief Gets the current configuration and the archive key.
+    using SnapshotFn = std::function<Result<Snapshot>()>;
+    /// @brief Puts a checked configuration in place, completely or not at all.
+    using CommitFn = std::function<Error(const OpenArchive&)>;
+
+    /// @brief Bind the core.
     /// @param fs Storage backend.
-    /// @param opts Backup options.
+    /// @param dir Archive directory.
     /// @param ts Clock.
-    BackupCore(IFileSystem& fs, const BackupOptions& opts, TimeSource& ts) : engine_(fs, opts), ts_(ts)
+    BackupCore(IFileSystem& fs, const std::string& dir, TimeSource& ts) : engine_(fs, dir), ts_(ts)
     {
     }
 
     /// @brief Configuration delivered by istate (§7.10, §9).
     struct Config
     {
-        bool enabled = true;                      ///< Master switch.
-        std::vector<std::string> paths{"/pst/system"};   ///< Paths to archive.
-        std::vector<std::string> excludes;         ///< Extra exclusions.
-        bool schedule_enabled = false;            ///< Periodic backups on/off.
-        double schedule_interval_s = 86400;       ///< Periodic cadence.
-        std::string destination = "local";         ///< local | hq | both.
-        std::string local_dir = "/pst/backup";     ///< Archive directory.
-        uint32_t retain_archives = 5;             ///< Retention count.
+        bool enabled = true;                  ///< false: no scheduled backups.
+        bool schedule_enabled = false;        ///< Periodic backups on/off.
+        double schedule_interval_s = 86400;   ///< Age of the newest archive that makes another due.
+        uint32_t retain_archives = 5;         ///< Retention count.
     };
-    /// @brief Current configuration.
-    /// @return Current configuration.
-    const Config& config() const
-    {
-        return cfg_;
-    }
     /// @brief Apply an istate-delivered config document (validates values).
     /// @param doc Parsed, schema-validated document.
     /// @return ok(), or an error describing why the values were refused.
-    Error apply_config(const ConfigDocument& doc)
-    {
-        Config c;
-        c.enabled = doc.get_bool("enabled", true);
-        c.paths = doc.get_list("paths");
-        if (c.paths.empty()) c.paths = {"/pst/system"};
-        c.excludes = doc.get_list("excludes");
-        c.schedule_enabled = doc.get_bool("schedule_enabled", false);
-        c.schedule_interval_s = double(doc.get_int("schedule_interval_s", 86400));
-        c.destination = doc.get_string("destination", "local");
-        c.local_dir = doc.get_string("local_dir", "/pst/backup");
-        c.retain_archives = uint32_t(doc.get_int("retain_archives", 5));
-        if (c.schedule_enabled && c.schedule_interval_s < 60) return Error::make(Errc::InvalidArgument, "schedule_interval_s must be >= 60", "backup config");
-        cfg_ = c;
-        set_schedule(c.schedule_enabled, c.schedule_interval_s);
-        archive_dir_ = c.local_dir;
-        if (on_config_) on_config_(cfg_);
-        return Error::none();
-    }
-    /// @brief Install a callback fired when a new config is accepted.
-    /// @param f Config-accepted listener.
-    void set_config_listener(std::function<void(const Config&)> f)
-    {
-        on_config_ = std::move(f);
-    }
+    Error apply_config(const ConfigDocument& doc);
+    /// @brief Current configuration.
+    Config config() const;
+    /// @brief Change the schedule until the next delivery.
+    /// @param enabled True to enable periodic backups.
+    /// @param interval_s Cadence in seconds.
+    /// @return ok(), or InvalidArgument below a minute.
+    Error set_schedule(bool enabled, double interval_s);
 
-    /// @brief Engine access.
-    /// @return Engine access.
+    /// @brief Install the calls to istate.
+    /// @param snapshot Gets the configuration.
+    /// @param commit Puts one back.
+    void set_istate(SnapshotFn snapshot, CommitFn commit);
+    /// @brief Install the event sink (backup/restore results).
+    /// @param f Receives action, archive, outcome and error text.
+    void set_event_sink(std::function<void(const std::string& action, const std::string& archive, bool ok, const std::string& err)> f);
+
+    /// @brief Back up now.
+    /// @param reason Event kind: "create" or "scheduled".
+    /// @return The new archive.
+    Result<ArchiveInfo> create(const std::string& reason);
+    /// @brief Back up if the schedule says one is due. Call now and then.
+    void run_schedule();
+    /// @brief Check an archive completely.
+    /// @param name Stored archive.
+    /// @param current Receives the current configuration; may be null.
+    /// @return Its contents.
+    Result<OpenArchive> check(const std::string& name, FileSet* current = nullptr);
+    /// @brief Restore: check everything, then let istate commit it.
+    /// @param blob Archive bytes.
+    /// @param name Name for events.
+    /// @return Number of files in the archive.
+    Result<size_t> restore(const std::string& blob, const std::string& name);
+    /// @brief The archives.
     BackupEngine& engine()
     {
         return engine_;
     }
-    /// @brief Override the archive directory.
-    /// @param d Directory to store archives in.
-    void set_archive_dir(const std::string& d)
-    {
-        archive_dir_ = d;
-    }
-    /// @brief Current archive directory.
-    /// @return The archive directory.
-    const std::string& archive_dir() const
-    {
-        return archive_dir_;
-    }
-    /// @brief Roots restores may touch (istate direction).
-    /// @param roots Roots restores may touch (istate direction).
-    void set_restore_roots(const std::vector<std::string>& roots)
-    {
-        restore_roots_ = roots;
-    }
-    const std::vector<std::string>& restore_roots() const
-    {
-        return restore_roots_;
-    }
-    /// @brief istate-directed commit: writes staged files under istate's supervision.
-    /// @param f istate-directed commit callback.
-    void set_commit_fn(BackupEngine::CommitFn f)
-    {
-        commit_fn_ = std::move(f);
-    }
-    /// @brief Clock access.
-    /// @return Clock access.
-    TimeSource& clock()
-    {
-        return ts_;
-    }
-    /// @brief Install the event sink (backup/restore results).
-    /// @param f Event sink (backup/restore results).
-    void set_event_sink(std::function<void(const std::string& action, const std::string& meta, bool ok, const std::string& err)> f)
-    {
-        sink_ = std::move(f);
-    }
-    /// @brief Emit one backup/restore event to the sink.
-    /// @param action Event kind.
-    /// @param meta Archive or detail.
-    /// @param ok Outcome.
-    /// @param err Error text when failed.
-    void emit_event(const std::string& action, const std::string& meta, bool ok, const std::string& err)
-    {
-        if (sink_) sink_(action, meta, ok, err);
-    }
-    /// @brief Schedule (runtime state; persisted config lives in /pst via istate).
-    bool schedule_enabled() const
-    {
-        return schedule_enabled_;
-    }
-    /// @brief Configured schedule interval.
-    double schedule_interval_s() const
-    {
-        return schedule_interval_s_;
-    }
-    /// @brief Set the schedule state.
-    /// @param enabled True to enable periodic backups.
-    /// @param interval_s Cadence in seconds.
-    void set_schedule(bool enabled, double interval_s)
-    {
-        schedule_enabled_ = enabled;
-        schedule_interval_s_ = interval_s;
-    }
-    /// @brief True when istate directed a commit callback.
-    bool has_commit_fn() const
-    {
-        return bool(commit_fn_);
-    }
-    /// @brief Run the istate-directed commit for staged files.
-    /// @param files Staged files to commit.
-    /// @return ok(), or the commit error.
-    Error commit(const std::vector<tar::FileEntry>& files)
-    {
-        return commit_fn_(files);
-    }
 
   private:
-    bool schedule_enabled_ = false;         ///< Periodic backups on/off (runtime).
-    double schedule_interval_s_ = 86400;    ///< Periodic cadence (runtime).
-    BackupEngine engine_;                   ///< Archive engine.
-    TimeSource& ts_;                         ///< Clock (not owned).
-    std::string archive_dir_ = "/pst/backup";         ///< Archive directory.
-    std::vector<std::string> restore_roots_ = {"/pst/system"};   ///< Restorable roots.
-    BackupEngine::CommitFn commit_fn_;      ///< istate-directed commit.
+    Result<Snapshot> snapshot();
+    void emit(const std::string& action, const std::string& archive, const Error& e);
+
+    BackupEngine engine_;     ///< Archive engine.
+    TimeSource& ts_;          ///< Clock (not owned).
+    mutable std::mutex mu_;   ///< Guards cfg_ and the hooks.
+    Config cfg_;              ///< Current configuration.
+    SnapshotFn snapshot_;     ///< istate's configuration.
+    CommitFn commit_;         ///< istate's commit.
     std::function<void(const std::string&, const std::string&, bool, const std::string&)> sink_;   ///< Event sink.
-    Config cfg_;                            ///< Current configuration.
-    std::function<void(const Config&)> on_config_;   ///< Config-accepted listener.
+    std::mutex work_mu_;      ///< One backup or restore at a time.
 };
 
 /// @brief Build the backup ctrl command table (create, list, verify, restore).
@@ -239,6 +168,7 @@ class BackupSpoke
     void send_event(const std::string& action, const std::string& archive, const std::string& meta, bool ok, const std::string& err);
 
   private:
+    std::unique_ptr<backup::BackupHub::Stub> hub_;   ///< For the calls to istate, beside the channel.
     BackupCore* core_;                        ///< Domain core (not owned).
     Logger* log_;                             ///< Logger (not owned).
     const CommandTable* table_;               ///< Command table (not owned).

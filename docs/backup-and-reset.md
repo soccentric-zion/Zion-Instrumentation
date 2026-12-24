@@ -1,0 +1,44 @@
+# Backup, restore and factory reset
+
+## What a backup holds
+
+`config.yaml` and `origins.yaml` of every daemon, plus a manifest (serial,
+hardware revision, configuration schema version, suite version, SHA-256 of each
+file). Nothing else is ever added:
+
+| Not in a backup | Why |
+|---|---|
+| HQ pairing (`/pst/system/istate/hq-link.yaml`) | a credential; pair again instead |
+| Private keys (WireGuard, SSH host keys) | they identify this device and stay on it |
+| Web accounts (`/pst/webconfig`) | owned by Zion-Configuration |
+| `/pst/factory`, `/pst/machine-id` | identity; survives every reset |
+
+Settings can contain secrets such as a Wi-Fi passphrase, so an archive is always
+encrypted (ChaCha20 with HMAC-SHA256); without a key no archive is written. The key is
+`/pst/factory/backup.key`, made on first use. It never leaves the device, so an
+archive can be restored **only on the device that made it**. A copy at HQ
+protects against a lost configuration, not against a lost device.
+
+## Who does what
+
+`backup` cannot read `/pst/system`. istate hands it the configuration and the
+key over the hub socket (`Snapshot`) and puts a checked archive back
+(`CommitRestore`). Archives are `/pst/backup/backup-<time>.abk`, mode 0600.
+`retain_archives` and istate's space budget bound them; the newest always stays.
+
+## Restore
+
+1. `backup` checks the authentication tag, the manifest, every checksum, the
+   hardware revision and the schema version (older is fine, newer is refused).
+2. istate checks every file name and every document against its JSON schema.
+3. istate writes the whole change to `/pst/system/.restore`, applies it and
+   deletes the journal. A power cut before the journal is in place changes
+   nothing; after it, the next start completes the restore. A write that fails
+   while running puts the old configuration back.
+
+Network settings that can cut the connection are on trial, exactly like a change
+from HQ (see [network-config.md](network-config.md)): if networkd cannot apply
+them, or HQ was reachable before and is not afterwards, only the network settings
+go back. While a network change waits for its confirmation, a restore is refused.
+
+A daemon that is not in the archive keeps its configuration.

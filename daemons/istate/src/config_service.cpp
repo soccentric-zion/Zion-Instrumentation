@@ -229,7 +229,7 @@ ConfigService::SetResult ConfigService::set(const std::string& daemon, const std
     if (problems.empty() && rules != validators_.end()) problems = rules->second(*whole);
     if (!problems.empty()) return refused(problems);
 
-    SetResult saved = save(daemon, current.ok() ? &*current : nullptr, merged, origin);
+    SetResult saved = save(daemon, current.ok() ? &*current : nullptr, merged, origin, [&] { return pst_.save_config(daemon, merged); });
     saved.rejected = res.rejected;
     return saved;
 }

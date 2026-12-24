@@ -912,6 +912,47 @@ class BackupHubImpl : public TypedHub<backup::BackupHub::Service, backup::Backup
         if (m.has_time_sync) *f.mutable_time_sync() = m.time_sync;
         if (m.has_config) *f.mutable_config() = m.config;
     }
+    /// @brief Hand the backup daemon what belongs in a backup.
+    /// @param reply Receives the configuration, the archive key and the device's identity.
+    /// @return gRPC status.
+    grpc::Status Snapshot(grpc::ServerContext*, const backup::SnapshotRequest*, backup::SnapshotReply* reply) override
+    {
+        auto files = core_.config_backup().snapshot();
+        if (!files.ok()) return grpc::Status(grpc::StatusCode::INTERNAL, files.error.str());
+        auto key = core_.config_backup().archive_key();
+        if (!key.ok()) return grpc::Status(grpc::StatusCode::INTERNAL, key.error.str());
+        for (const auto& kv : *files)
+        {
+            auto* f = reply->add_files();
+            f->set_name(kv.first);
+            f->set_data(kv.second);
+        }
+        reply->set_key(*key);
+        auto id = core_.platform().read_factory_identity();
+        reply->set_device_serial(id.ok() ? id->serial : "");
+        reply->set_hardware_revision(id.ok() ? id->hw_revision : "");
+        reply->set_schema_version(core_.pst().schema_version());
+        reply->set_firmware_version(INSTR_VERSION);
+        reply->set_budget_bytes(uint64_t(core_.options().budget_backup));
+        return grpc::Status::OK;
+    }
+    /// @brief Put a configuration from a checked archive in place.
+    /// @param req Files and their schema version.
+    /// @param reply Outcome; when it is not ok nothing was changed.
+    /// @return gRPC status.
+    grpc::Status CommitRestore(grpc::ServerContext*, const backup::CommitRestoreRequest* req, common::Ack* reply) override
+    {
+        ConfigBackup::Files files;
+        for (const auto& f : req->files()) files[f.name()] = f.data();
+        const Error e = core_.restore_config(files, req->schema_version(), "backup");
+        reply->set_ok(e.ok());
+        if (!e.ok())
+        {
+            reply->set_code(errc_name(e.code));
+            reply->set_message(e.message);
+        }
+        return grpc::Status::OK;
+    }
 };
 
 // ---- Configuration-facing API (§3.3: Configuration is architecturally

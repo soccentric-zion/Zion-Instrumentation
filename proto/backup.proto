@@ -42,7 +42,32 @@ message BackupHubFrame {
   }
 }
 
+// One configuration file, named "<daemon>/config.yaml" or "<daemon>/origins.yaml".
+message BackupFile {
+  string name = 1;
+  bytes  data = 2;
+}
+message SnapshotRequest {}
+// The spoke cannot read /pst/system: istate hands out what belongs in a
+// backup. HQ credentials, private keys and web accounts never do.
+message SnapshotReply {
+  repeated BackupFile files = 1;
+  bytes  key                = 2;  // this device's archive key; never stored by the spoke
+  string device_serial      = 3;
+  string hardware_revision  = 4;
+  string schema_version     = 5;
+  string firmware_version   = 6;
+  uint64 budget_bytes       = 7;  // space all archives together may use
+}
+// A checked archive. istate validates it again and applies all of it or nothing.
+message CommitRestoreRequest {
+  repeated BackupFile files = 1;
+  string schema_version     = 2;
+}
+
 service BackupHub {
   rpc Register(common.RegistrationRequest) returns (common.RegistrationReply);
   rpc Channel(stream BackupSpokeFrame) returns (stream BackupHubFrame);
+  rpc Snapshot(SnapshotRequest) returns (SnapshotReply);
+  rpc CommitRestore(CommitRestoreRequest) returns (common.Ack);
 }

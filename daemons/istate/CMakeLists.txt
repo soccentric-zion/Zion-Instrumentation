@@ -1,6 +1,7 @@
 # istate daemon (REQ §7)
 set(DAEMON_SRC
   src/change_guard.cpp
+  src/config_backup.cpp
   src/config_service.cpp
   src/core.cpp
   src/device_ops.cpp

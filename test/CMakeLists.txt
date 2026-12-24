@@ -69,7 +69,7 @@ gtest_discover_tests(unit_network_applier)
 # ---- istate domain tests ----
 # istate follows the same src/ include/ test/ shape as every other daemon
 # (§2), so its tests live with it rather than in a directory of their own.
-foreach(t pst provisioning orchestrator northbound change_guard config http_transfer hq_commands hq_link hq_outbox hq_spool)
+foreach(t pst config_backup provisioning orchestrator northbound change_guard config http_transfer hq_commands hq_link hq_outbox hq_spool)
   add_executable(unit_istate_${t} ../daemons/istate/test/test_${t}.cpp)
   target_link_libraries(unit_istate_${t} PRIVATE instr_istate_lib)
   target_compile_definitions(unit_istate_${t} PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
@@ -109,6 +109,11 @@ target_link_libraries(integration_update PRIVATE instr_istate_lib instr_ota_lib)
 target_compile_definitions(integration_update PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_update)
 
+add_executable(integration_backup integration/backup.cpp)
+target_link_libraries(integration_backup PRIVATE instr_istate_lib instr_backup_lib)
+target_compile_definitions(integration_backup PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(integration_backup)
+
 # ---- colocated applications (R5, §7.6, §7.8, §6.2): the app-facing surface
 # driven over a real socket against a live hub with alarms + telemetry ----
 add_executable(integration_application integration/application.cpp)
@@ -131,7 +136,7 @@ gtest_discover_tests(fault_injection)
 
 # ---- secret-leak test (§12): credentials never in logs, backups, telemetry ----
 add_executable(secret_leak_test secret-leak/secret_leak_test.cpp)
-target_link_libraries(secret_leak_test PRIVATE instr_common instr_backup_lib instr_logmanager_lib instr_telemetry_lib)
+target_link_libraries(secret_leak_test PRIVATE instr_common instr_istate_lib instr_backup_lib instr_logmanager_lib instr_telemetry_lib)
 gtest_discover_tests(secret_leak_test)
 
 # ---- ctrl surface: every daemon's operations reachable from its tool ----

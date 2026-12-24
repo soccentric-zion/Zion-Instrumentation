@@ -62,6 +62,11 @@ IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform&
         for (const auto& i : networkd::settings::validate(doc)) out.push_back("[" + i.path + "] " + i.message);
         return out;
     });
+    // An interrupted restore first: if it holds network settings on trial, the
+    // guard then puts the previous ones back.
+    auto restored = config_backup_.finish_pending();
+    if (!restored.ok()) log_.critical("istate", "an interrupted restore could not be finished: " + restored.error.str());
+    else if (*restored) log_.warning("istate", "finished a configuration restore that a restart had interrupted");
     undone_at_start_ = config_service_.guard_changes("networkd", networkd::settings::can_cut_connectivity, ts_, [this] {
         const HqSession::State s = hq_session_.state();
         return s != HqSession::State::Disconnected && s != HqSession::State::Backoff;
@@ -109,23 +114,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         // driven by .schema-version. A release that adds keys must not leave a
         // device running without them, and must not overwrite operator edits
         // while adding them — merge_release adds only what is missing.
-        const std::string on_disk = pst_.schema_version();
-        if (on_disk != kConfigSchemaVersion)
-        {
-            auto added = pst_.migrate(default_yaml);
-            Error e = pst_.set_schema_version(kConfigSchemaVersion);
-            if (!e.ok()) log_.error("istate", "schema version write failed: " + e.str());
-            log_.info("istate", "config migrated " + on_disk + " → " + kConfigSchemaVersion + ": " + std::to_string(added.size()) + " new keys");
-            JValue ev = JValue::object();
-            ev.set("from", JValue(on_disk));
-            ev.set("to", JValue(std::string(kConfigSchemaVersion)));
-            JValue keys = JValue::array();
-            for (const auto& a : added) keys.push(JValue(a));
-            ev.set("added_keys", keys);
-            timeline_.append("config", "istate", ev.dump(), ts_);
-            northbound_spool_.enqueue(SpoolPriority::Event, ev.dump(), ts_.mono_ns());
-            audit_.append("istate", "update", "config_migration", ev.dump(), ts_);
-        }
+        migrate_config(default_yaml);
     }
 
     // 3. Load persisted schemas for config validation (registered by wiring).
@@ -191,6 +180,56 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     timeline_.append("boot", "istate", "{\"version\":\"" INSTR_VERSION "\"}", ts_);
     ops_.start();
     return true;
+}
+
+/// @brief Bring an older configuration up to this release's schema.
+/// @param default_yaml Image default YAML per daemon.
+void IstateCore::migrate_config(const std::map<std::string, std::string>& default_yaml)
+{
+    const std::string on_disk = pst_.schema_version();
+    if (on_disk == kConfigSchemaVersion) return;
+    auto added = pst_.migrate(default_yaml);
+    Error e = pst_.set_schema_version(kConfigSchemaVersion);
+    if (!e.ok()) log_.error("istate", "schema version write failed: " + e.str());
+    log_.info("istate", "config migrated " + on_disk + " → " + kConfigSchemaVersion + ": " + std::to_string(added.size()) + " new keys");
+    JValue ev = JValue::object();
+    ev.set("from", JValue(on_disk));
+    ev.set("to", JValue(std::string(kConfigSchemaVersion)));
+    JValue keys = JValue::array();
+    for (const auto& a : added) keys.push(JValue(a));
+    ev.set("added_keys", keys);
+    timeline_.append("config", "istate", ev.dump(), ts_);
+    northbound_spool_.enqueue(SpoolPriority::Event, ev.dump(), ts_.mono_ns());
+    audit_.append("istate", "update", "config_migration", ev.dump(), ts_);
+}
+
+/// @brief Restore a checked configuration and push it to every daemon.
+/// @param files Configuration files.
+/// @param schema_version Schema version they were written under.
+/// @param actor Who asked.
+/// @return ok(), or why nothing was changed.
+Error IstateCore::restore_config(const ConfigBackup::Files& files, const std::string& schema_version, const std::string& actor)
+{
+    auto docs = config_backup_.documents(files);
+    Error e = docs.error;
+    ConfigService::SetResult r;
+    if (e.ok())
+    {
+        r = config_service_.replace(*docs, [&] { return config_backup_.commit(files, schema_version); });
+        if (!r.ok) e = Error::make(Errc::InvalidArgument, r.error, "restore");
+    }
+    JValue detail = JValue::object();
+    detail.set("files", JValue(double(files.size())));
+    detail.set("ok", JValue(e.ok()));
+    if (!e.ok()) detail.set("error", JValue(e.message));
+    if (!r.change_id.empty()) detail.set("change_id", JValue(r.change_id));
+    audit_.append(actor, "backup", "restore", detail.dump(), ts_);
+    audit_.persist();
+    timeline_.append("backup", actor, detail.dump(), ts_);
+    if (!e.ok()) return e;
+    if (default_provider_) migrate_config(default_provider_());
+    for (const auto& d : startup_order()) config_changed(d); // network settings on trial follow in a second
+    return e;
 }
 
 /// @brief Stop spokes, persist, write the clean-shutdown marker.

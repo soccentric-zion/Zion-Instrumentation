@@ -30,6 +30,7 @@
 #include <mutex>
 
 #include "instr/common/log.h"
+#include "instr/istate/config_backup.h"
 #include "instr/istate/config_service.h"
 #include "instr/istate/northbound.h"
 #include "instr/istate/orchestrator.h"
@@ -371,6 +372,19 @@ class IstateCore
     /// @return The budget usage report as JSON.
     std::string budgets_json() const;
 
+    /// @brief istate's half of backup and restore (§7.10).
+    /// @return The configuration backup.
+    ConfigBackup& config_backup()
+    {
+        return config_backup_;
+    }
+    /// @brief Restore a checked configuration and push it to every daemon.
+    /// @param files Configuration files.
+    /// @param schema_version Schema version they were written under.
+    /// @param actor Who asked.
+    /// @return ok(), or why nothing was changed.
+    Error restore_config(const ConfigBackup::Files& files, const std::string& schema_version, const std::string& actor);
+
     /// @brief OS updates, relayed to the ota spoke (§7.9).
     /// @return The update service.
     UpdateService& updates()
@@ -427,6 +441,9 @@ class IstateCore
   private:
     /// @brief Report what became of a change, and push the previous config when it was undone.
     void change_event(const ConfigService::ChangeEvent& ev);
+    /// @brief Bring an older configuration up to this release's schema.
+    /// @param default_yaml Image default YAML per daemon.
+    void migrate_config(const std::map<std::string, std::string>& default_yaml);
 
     IstateOptions opts_;              ///< Runtime options.
     IFileSystem& fs_;                  ///< Storage backend.
@@ -436,6 +453,7 @@ class IstateCore
 
     BudgetManager budgets_;            ///< Per-consumer budgets.
     PstStore pst_;                     ///< /pst store.
+    ConfigBackup config_backup_{pst_, fs_};   ///< Backup and restore of the configuration.
     Provisioner provisioner_;          ///< First-boot provisioning.
     Orchestrator orchestrator_;        ///< Spoke lifecycle.
     EventTimeline timeline_;           ///< Ordered event stream.

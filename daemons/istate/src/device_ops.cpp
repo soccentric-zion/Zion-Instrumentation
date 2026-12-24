@@ -23,6 +23,8 @@
 
 #include "instr/istate/device_ops.h"
 
+#include "instr/common/atomic_file.h"
+#include "instr/common/crypto.h"
 #include "instr/istate/core.h"
 
 namespace instr
@@ -74,6 +76,35 @@ Error DeviceOps::apply_update(const UpdateRequest& req, std::shared_ptr<PackageS
 void DeviceOps::set_update_sink(UpdateFlow::Sink sink)
 {
     flow_.set_sink(std::move(sink));
+}
+
+Result<std::string> DeviceOps::take_backup(const std::string& path)
+{
+    using R = Result<std::string>;
+    auto made = core_.call_spoke("backup", "create", JValue::object(), 60);
+    if (!made.ok()) return R::fail(made.error);
+    const std::string name = (*made).get_string("name");
+    JValue args = JValue::object();
+    args.set("name", JValue(name));
+    auto got = core_.call_spoke("backup", "export", args, 60);
+    if (!got.ok()) return R::fail(got.error);
+    auto blob = crypto::base64_decode((*got).get_string("data"));
+    if (!blob.ok()) return R::fail(blob.error);
+    if (crypto::sha256(*blob).hex() != (*made).get_string("sha256")) return R::fail(Errc::Corrupt, "the backup changed on its way", "backup");
+    Error e = AtomicFile::write(core_.filesystem(), path, *blob);
+    return e.ok() ? R::good(name) : R::fail(e);
+}
+
+Error DeviceOps::restore(const std::string& path)
+{
+    auto size = core_.filesystem().file_size(path);
+    if (!size.ok()) return size.error;
+    if (*size > 2 * 1024 * 1024) return Error::make(Errc::BudgetExceeded, "the archive is too large", "restore");
+    auto blob = core_.filesystem().read(path);
+    if (!blob.ok()) return blob.error;
+    JValue args = JValue::object();
+    args.set("data", JValue(crypto::base64_encode(*blob)));
+    return core_.call_spoke("backup", "restore-data", args, 120).error;
 }
 
 UpdateReport DeviceOps::last_update() const

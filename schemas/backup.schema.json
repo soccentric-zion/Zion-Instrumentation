@@ -22,6 +22,7 @@
       "description": "Runtime log level for this daemon (\u00a74)."
     },
     "paths": {
+      "description": "Unused; still accepted so that stored configurations load. istate decides what belongs in a backup.",
       "type": "array",
       "items": {
         "type": "string"
@@ -29,6 +30,7 @@
       "minItems": 1
     },
     "excludes": {
+      "description": "Unused; still accepted so that stored configurations load. istate decides what belongs in a backup.",
       "type": "array",
       "items": {
         "type": "string"
@@ -42,6 +44,7 @@
       "minimum": 60
     },
     "destination": {
+      "description": "Unused; still accepted. HQ asks for a copy when it wants one.",
       "type": "string",
       "enum": [
         "local",
@@ -50,11 +53,14 @@
       ]
     },
     "local_dir": {
+      "description": "Unused; still accepted. Archives are in /pst/backup.",
       "type": "string"
     },
     "retain_archives": {
+      "description": "Archives kept, newest first; the space budget may keep fewer.",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 1000
     }
   },
   "required": [

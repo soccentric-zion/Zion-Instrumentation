@@ -1,9 +1,5 @@
-# backup configuration (defaults): the paths to capture (REQ §7.10)
+# backup configuration (defaults): one encrypted archive a day (REQ §7.10)
 enabled: true
-paths:
-  - /pst/system
-excludes:
-  - factory/
-  - wg-private.key
 schedule_enabled: true
 schedule_interval_s: 86400
+retain_archives: 5

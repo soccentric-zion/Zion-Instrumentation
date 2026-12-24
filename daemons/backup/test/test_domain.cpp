@@ -26,184 +26,235 @@
 
 #include <gtest/gtest.h>
 
-#include "instr/backup/domain.h"
+#include "instr/backup/daemon.h"
 #include "instr/common/filesystem.h"
+#include "instr/common/tar.h"
 
 using namespace instr;
 using namespace instr::backup;
 using namespace instr::backup::domain;
 
-struct Fixture
+namespace
+{
+Snapshot sample()
+{
+    Snapshot s;
+    s.files["istate/config.yaml"] = "enabled: true\n";
+    s.files["networkd/config.yaml"] = "wifi: {psk: SUPER-SECRET}\n";
+    s.files["networkd/origins.yaml"] = "wifi.psk: local\n";
+    s.key = std::string(32, 'k');
+    s.device_serial = "SIM-1";
+    s.hardware_revision = "rev-a";
+    s.schema_version = "2";
+    s.firmware_version = "1.0.0";
+    return s;
+}
+/// @brief An archive with any contents, for testing what open() refuses.
+std::string forge(const Snapshot& s, const std::string& manifest, const FileSet& files)
+{
+    std::vector<tar::FileEntry> e(1);
+    e[0].name = "__manifest__.json";
+    e[0].data = manifest;
+    for (const auto& kv : files)
+    {
+        e.emplace_back();
+        e.back().name = kv.first;
+        e.back().data = kv.second;
+    }
+    return crypto::aead_seal(s.key, tar::write_ustar(e), [](uint8_t* out, size_t n) { (void)crypto::random_bytes(out, n); });
+}
+std::string manifest_for(const FileSet& files)
+{
+    std::string sums;
+    for (const auto& kv : files) sums += (sums.empty() ? "" : ",") + ("\"" + kv.first + "\":\"" + crypto::sha256(kv.second).hex() + "\"");
+    return "{\"hardware_revision\":\"rev-a\",\"schema_version\":\"2\",\"sha256\":{" + sums + "}}";
+}
+} // namespace
+
+/// @brief An archive gives back exactly what went in, and shows none of it.
+TEST(BackupArchive, RoundTripAndOpaque)
+{
+    const Snapshot s = sample();
+    auto blob = BackupEngine::seal(s, 1700000000);
+    ASSERT_TRUE(blob.ok()) << blob.error.str();
+    EXPECT_EQ(blob->find("SUPER-SECRET"), std::string::npos);
+    EXPECT_EQ(blob->find("networkd"), std::string::npos);
+    auto a = BackupEngine::open(*blob, s);
+    ASSERT_TRUE(a.ok()) << a.error.str();
+    EXPECT_EQ(a->files, s.files);
+    EXPECT_EQ(a->manifest.created_unix_s, 1700000000);
+    EXPECT_EQ(a->manifest.device_serial, "SIM-1");
+}
+
+/// @brief No key, no archive: never one in the clear.
+TEST(BackupArchive, NoKeyNoArchive)
+{
+    Snapshot s = sample();
+    s.key.clear();
+    EXPECT_FALSE(BackupEngine::seal(s, 1).ok());
+    s = sample();
+    s.files.clear();
+    EXPECT_FALSE(BackupEngine::seal(s, 1).ok());
+}
+
+/// @brief One changed byte anywhere, another device's key, or a cut-off file: refused.
+TEST(BackupArchive, DamageIsDetected)
+{
+    const Snapshot s = sample();
+    const std::string blob = *BackupEngine::seal(s, 1);
+    for (size_t at = 0; at < blob.size(); at += 97)
+    {
+        std::string bad = blob;
+        bad[at] = char(bad[at] ^ 1);
+        EXPECT_FALSE(BackupEngine::open(bad, s).ok()) << at;
+    }
+    EXPECT_FALSE(BackupEngine::open(blob.substr(0, blob.size() / 2), s).ok());
+    EXPECT_FALSE(BackupEngine::open("", s).ok());
+    Snapshot other = s;
+    other.key = std::string(32, 'x');
+    EXPECT_NE(BackupEngine::open(blob, other).error.message.find("another device"), std::string::npos);
+}
+
+/// @brief Files and manifest must agree completely.
+TEST(BackupArchive, ManifestMustMatch)
+{
+    const Snapshot s = sample();
+    const FileSet f{{"istate/config.yaml", "a: 1\n"}};
+    EXPECT_TRUE(BackupEngine::open(forge(s, manifest_for(f), f), s).ok());
+    EXPECT_FALSE(BackupEngine::open(forge(s, "", f), s).ok());
+    EXPECT_FALSE(BackupEngine::open(forge(s, manifest_for(f), {{"istate/config.yaml", "a: 2\n"}}), s).ok());
+    EXPECT_FALSE(BackupEngine::open(forge(s, manifest_for(f), {{"istate/config.yaml", "a: 1\n"}, {"extra", "x"}}), s).ok());
+    EXPECT_FALSE(BackupEngine::open(forge(s, manifest_for(f), {}), s).ok());
+}
+
+/// @brief Other hardware and a newer schema are refused; an older schema is not.
+TEST(BackupArchive, Compatibility)
+{
+    const Snapshot s = sample();
+    const std::string blob = *BackupEngine::seal(s, 1);
+    Snapshot here = s;
+    here.hardware_revision = "rev-b";
+    EXPECT_EQ(BackupEngine::open(blob, here).error.code, Errc::NotSupported);
+    here = s;
+    here.schema_version = "1";
+    EXPECT_EQ(BackupEngine::open(blob, here).error.code, Errc::VersionMismatch);
+    here.schema_version = "3";
+    EXPECT_TRUE(BackupEngine::open(blob, here).ok());
+}
+
+/// @brief The preview names every file on either side.
+TEST(BackupArchive, Preview)
+{
+    const Snapshot s = sample();
+    auto a = BackupEngine::open(*BackupEngine::seal(s, 1), s);
+    std::string got;
+    for (const auto& e : BackupEngine::preview(*a, {{"istate/config.yaml", "enabled: true\n"}, {"networkd/config.yaml", "x"}, {"ota/config.yaml", "y"}})) got += e.path + "=" + e.action + " ";
+    EXPECT_EQ(got, "istate/config.yaml=unchanged networkd/config.yaml=replace networkd/origins.yaml=add ota/config.yaml=keep ");
+}
+
+/// @brief Only names the engine gives out are ever used as a path.
+TEST(BackupStore, NamesAreValidated)
+{
+    for (const char* good : {"backup-1700000000.abk", "backup-0-12.abk"}) EXPECT_TRUE(BackupEngine::valid_name(good)) << good;
+    for (const char* bad : {"", "backup-.abk", "backup-1.abk/../x", "../backup-1.abk", "backup-1.tar", "backup-1-.abk", "backup-1.abk.tmp-3", "/etc/passwd", "backup-1-2-3.abk"}) EXPECT_FALSE(BackupEngine::valid_name(bad)) << bad;
+    SimulatedFileSystem fs;
+    fs.write("/secret", "x");
+    BackupEngine e(fs, "/pst/backup");
+    EXPECT_EQ(e.read("../../secret").error.code, Errc::InvalidArgument);
+}
+
+/// @brief Two backups in one second are two archives; old ones go by count and by space.
+TEST(BackupStore, RetentionByCountAndSpace)
 {
     SimulatedFileSystem fs;
-    BackupOptions opts;
-    std::unique_ptr<BackupEngine> eng;
-    /// @brief Provisions a temp store with identity options for backup tests.
-    Fixture()
-    {
-        // Populate /pst/system.
-        fs.write("/pst/system/istate/config.yaml", "a: 1\n");
-        fs.write("/pst/system/networkd/config.yaml", "mode: dhcp\n");
-        fs.write("/pst/system/networkd/wg-private.key", "SUPER-SECRET-KEY");
-        fs.write("/pst/factory/identity/identity.yaml", "serial: SIM-1\n");
-        opts.device_serial = "SIM-1";
-        opts.hardware_revision = "rev-a";
-        opts.schema_version = "1";
-        opts.firmware_version = "1.0.0";
-        opts.identity_secret = "identity-secret";
-        eng = std::make_unique<BackupEngine>(fs, opts);
-    }
-};
-
-/// @brief A created archive round-trips with its manifest and per-file hashes.
-TEST(BackupCreate, RoundtripArchiveWithManifest)
-{
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    EXPECT_EQ(info->manifest.device_serial, "SIM-1");
-    EXPECT_EQ(info->manifest.files.size(), 2u); // two configs; key excluded
-    auto list = f.eng->list("/pst/backup");
-    ASSERT_EQ(list.size(), 1u);
-    auto man = f.eng->read_manifest("/pst/backup/" + info->name);
-    ASSERT_TRUE(man.ok());
-    EXPECT_EQ(man->hardware_revision, "rev-a");
+    BackupEngine e(fs, "/pst/backup");
+    Snapshot s = sample();
+    EXPECT_EQ(e.create(s, 100, 3)->name, "backup-100.abk");
+    EXPECT_EQ(e.create(s, 100, 3)->name, "backup-100-1.abk");
+    ASSERT_TRUE(e.create(s, 200, 3).ok());
+    ASSERT_TRUE(e.create(s, 300, 3).ok());
+    auto l = e.list();
+    ASSERT_EQ(l.size(), 3u);
+    EXPECT_EQ(l[0].name, "backup-300.abk");
+    EXPECT_EQ(l[2].name, "backup-100-1.abk");
+    s.budget_bytes = l[0].size_bytes * 2 + 10;
+    ASSERT_TRUE(e.create(s, 400, 3).ok());
+    l = e.list();
+    ASSERT_EQ(l.size(), 2u);
+    EXPECT_EQ(l[1].name, "backup-300.abk");
+    s.budget_bytes = 1; // the newest stays all the same
+    ASSERT_TRUE(e.create(s, 500, 3).ok());
+    l = e.list();
+    ASSERT_EQ(l.size(), 1u);
+    EXPECT_EQ(l[0].name, "backup-500.abk");
 }
 
-/// @brief Factory and WireGuard keys are always excluded — identity is not portable.
-TEST(BackupCreate, ExcludesFactoryAndWireGuardKeys)
+/// @brief A full disk leaves the older archives alone and no half archive behind.
+TEST(BackupStore, FailedWriteLeavesNothing)
 {
-    Fixture f;
-    auto info = f.eng->create({"/pst"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    for (const auto& file : info->manifest.files)
-    {
-        EXPECT_TRUE(BackupEngine::excluded_path(file, {}) == false);
-        EXPECT_EQ(file.find("wg-private.key"), std::string::npos) << "secret leaked into backup";
-        EXPECT_EQ(file.find("factory/"), std::string::npos) << "identity cloned into backup";
-    }
+    SimulatedFileSystem fs;
+    BackupEngine e(fs, "/pst/backup");
+    ASSERT_TRUE(e.create(sample(), 100, 1).ok());
+    fs.fail_renames(true);
+    EXPECT_FALSE(e.create(sample(), 200, 1).ok());
+    fs.reset_injections();
+    ASSERT_EQ(e.list().size(), 1u);
+    EXPECT_EQ(e.list()[0].name, "backup-100.abk");
+    EXPECT_EQ(fs.list_dir("/pst/backup")->size(), 1u);
 }
 
-/// @brief Local archives are sealed; the blob is not a readable tar.
-TEST(BackupCrypto, ArchiveIsEncryptedNotPlainTar)
+/// @brief A backup is due by the age of the newest archive, so also after a restart.
+TEST(BackupSchedule, DueByAge)
 {
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    auto blob = f.fs.read("/pst/backup/" + info->name);
-    ASSERT_TRUE(blob.ok());
-    // The archive must not be a plain ustar (encrypted payload).
-    auto as_tar = tar::read_ustar(*blob);
-    EXPECT_TRUE(as_tar->empty()); // decryption required
-    // And must not contain the config plaintext.
-    EXPECT_EQ(blob->find("mode: dhcp"), std::string::npos);
+    SimulatedFileSystem fs;
+    ManualTimeSource ts;
+    std::vector<std::string> events;
+    auto start = [&] {
+        auto c = std::make_unique<BackupCore>(fs, "/pst/backup", ts);
+        c->set_istate([] { return Result<Snapshot>::good(sample()); }, nullptr);
+        c->set_event_sink([&](const std::string& action, const std::string& archive, bool ok, const std::string&) { events.push_back(action + (ok ? " " : " failed ") + archive); });
+        EXPECT_TRUE(c->set_schedule(true, 3600).ok());
+        return c;
+    };
+    auto core = start();
+    core->run_schedule();
+    core->run_schedule();
+    EXPECT_EQ(core->engine().list().size(), 1u);
+    ts.wall += 1800ll * 1'000'000'000;
+    core = start();
+    core->run_schedule();
+    EXPECT_EQ(events.size(), 1u);
+    ts.wall += 1800ll * 1'000'000'000;
+    core->run_schedule();
+    EXPECT_EQ(events, (std::vector<std::string>{"scheduled backup-1700000000.abk", "scheduled backup-1700003600.abk"}));
+    ts.wall = 1'000'000'000; // no clock yet after power-up
+    core->run_schedule();
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_FALSE(core->set_schedule(true, 1).ok());
 }
 
-/// @brief The restore preview classifies every affected path.
-TEST(BackupPreview, ShowsAddReplaceDelete)
+/// @brief Nothing reaches istate unless the archive passed every check.
+TEST(BackupRestore, OnlyCheckedArchivesAreCommitted)
 {
-    Fixture f;
-    f.fs.write("/pst/system/istate/keep.yaml", "keep: true\n"); // stays unchanged
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    // Change one file, add another, remove one.
-    f.fs.write("/pst/system/istate/config.yaml", "a: 2\n");
-    f.fs.write("/pst/system/istate/extra.yaml", "new: true\n");
-    f.fs.remove("/pst/system/networkd/config.yaml", false);
-    auto p = f.eng->restore_preview("/pst/backup/" + info->name, {"/pst/system"});
-    ASSERT_TRUE(p.ok());
-    bool saw_replace = false, saw_add = false, saw_delete = false, saw_unchanged = false;
-    for (const auto& e : p->entries)
-    {
-        // Action = what the restore will do to the current state.
-        if (e.action == "replace" && e.path == "istate/config.yaml") saw_replace = true;
-        if (e.action == "add" && e.path == "networkd/config.yaml") saw_add = true;
-        if (e.action == "delete" && e.path == "istate/extra.yaml") saw_delete = true;
-        if (e.action == "unchanged") saw_unchanged = true;
-    }
-    EXPECT_TRUE(saw_replace);
-    EXPECT_TRUE(saw_add);
-    EXPECT_TRUE(saw_delete);
-    EXPECT_TRUE(saw_unchanged);
-}
-
-/// @brief A hardware-mismatched archive is refused before anything is touched.
-TEST(BackupPreview, HardwareMismatchRefused)
-{
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    // Restore onto a different board revision → incompatible.
-    f.opts.hardware_revision = "rev-b";
-    BackupEngine other(f.fs, f.opts);
-    auto p = other.restore_preview("/pst/backup/" + info->name, {"/pst/system"});
-    ASSERT_TRUE(p.ok());
-    EXPECT_EQ(p->compatibility, BackupEngine::Compatibility::HardwareMismatch);
-}
-
-/// @brief A different serial marks the restore config-only with re-enrollment.
-TEST(BackupPreview, ReplacementBoardDetected)
-{
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    // Same revision, different serial (replacement board).
-    f.opts.device_serial = "SIM-2";
-    BackupEngine other(f.fs, f.opts);
-    auto p = other.restore_preview("/pst/backup/" + info->name, {"/pst/system"});
-    ASSERT_TRUE(p.ok());
-    EXPECT_TRUE(p->replacement_board); // config restores, identity does not → re-enroll
-}
-
-/// @brief Restore is transactional: full commit or prior state intact.
-TEST(BackupRestore, TransactionalCommitCompletesFullyOrNotAtAll)
-{
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    std::vector<std::string> committed;
-    auto r = f.eng->restore_commit("/pst/backup/" + info->name, [&](const std::vector<tar::FileEntry>& files) {
-        for (const auto& e : files) committed.push_back(e.name);
-        return Error::none();
-    });
+    SimulatedFileSystem fs;
+    ManualTimeSource ts;
+    BackupCore core(fs, "/pst/backup", ts);
+    int commits = 0;
+    core.set_istate([] { return Result<Snapshot>::good(sample()); },
+                    [&](const OpenArchive& a) {
+                        ++commits;
+                        EXPECT_EQ(a.files, sample().files);
+                        return Error::none();
+                    });
+    const std::string blob = *BackupEngine::seal(sample(), 1);
+    std::string bad = blob;
+    bad.back() = char(bad.back() ^ 1);
+    EXPECT_FALSE(core.restore(bad, "x").ok());
+    EXPECT_EQ(commits, 0);
+    auto r = core.restore(blob, "x");
     ASSERT_TRUE(r.ok());
-    EXPECT_EQ(*r, committed.size());
-    // Commit failure leaves prior state intact (no partial application).
-    auto r2 = f.eng->restore_commit("/pst/backup/" + info->name, [](const std::vector<tar::FileEntry>&) { return Error::make(Errc::Io, "simulated commit failure", "x"); });
-    EXPECT_FALSE(r2.ok());
-    EXPECT_EQ(r2.error.code, Errc::Io);
-}
-
-/// @brief A tampered file fails hash verification before any commit.
-TEST(BackupRestore, TamperedFileFailsVerificationBeforeCommit)
-{
-    Fixture f;
-    auto info = f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    ASSERT_TRUE(info.ok());
-    // Tamper with the encrypted blob so decryption succeeds but content hash
-    // differs → verification must fail before any commit.
-    auto blob = f.fs.read("/pst/backup/" + info->name);
-    ASSERT_TRUE(blob.ok());
-    // Flip a byte deep inside (payload region).
-    std::string tampered = *blob;
-    tampered[tampered.size() / 2] ^= 0xFF;
-    f.fs.write("/pst/backup/" + info->name, tampered);
-    auto r = f.eng->restore_commit("/pst/backup/" + info->name, [](const std::vector<tar::FileEntry>&) { return Error::none(); });
-    // Either authentication fails (tag) or integrity fails; both refuse commit.
-    EXPECT_FALSE(r.ok());
-}
-
-/// @brief Runtime schedule state is settable independent of persisted config.
-TEST(BackupSchedule, RuntimeScheduleState)
-{
-    // Schedule logic exercised via the core facade in the daemon tests; here
-    // we assert the archive listing is ordered and deterministic.
-    Fixture f;
-    f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'000'000);
-    f.eng->create({"/pst/system"}, {}, "/pst/backup", 1'700'086'400);
-    auto list = f.eng->list("/pst/backup");
-    ASSERT_EQ(list.size(), 2u);
-    EXPECT_LT(list[0].manifest.created_unix_s, list[1].manifest.created_unix_s);
+    EXPECT_EQ(*r, 3u);
+    EXPECT_EQ(commits, 1);
 }
 
 // §7.10: "HQ uploads encrypted to HQ's public key". The local archive key is
@@ -218,10 +269,8 @@ TEST(BackupEncryption, ArchiveForHqIsSealedToHqKeyAndOpaqueLocally)
 
     SimulatedFileSystem fs;
     BackupOptions opts;
-    opts.device_serial = "SIM-1";
-    opts.identity_secret = "device-identity-secret";
     opts.hq_public_key = std::string(reinterpret_cast<const char*>(hq.pub.data()), 32);
-    BackupEngine eng(fs, opts);
+    BackupEngine eng(fs, "/pst/backup", opts);
     ASSERT_TRUE(eng.hq_upload_available());
 
     const std::string payload = "network:\n  ssid: site-wifi\n  psk: SUPER-SECRET\n";
@@ -251,9 +300,8 @@ TEST(BackupEncryption, EachSealUsesAFreshEphemeralKey)
     crypto::X25519Key hq = crypto::x25519_generate(rng);
     SimulatedFileSystem fs;
     BackupOptions opts;
-    opts.identity_secret = "s";
     opts.hq_public_key = std::string(reinterpret_cast<const char*>(hq.pub.data()), 32);
-    BackupEngine eng(fs, opts);
+    BackupEngine eng(fs, "/pst/backup", opts);
     auto a = eng.seal_for_hq("same plaintext");
     auto b = eng.seal_for_hq("same plaintext");
     ASSERT_TRUE(a.ok());
@@ -266,8 +314,7 @@ TEST(BackupEncryption, WithoutAnHqKeyUploadIsRefusedNotSentInTheClear)
 {
     SimulatedFileSystem fs;
     BackupOptions opts;
-    opts.identity_secret = "s"; // no hq_public_key
-    BackupEngine eng(fs, opts);
+    BackupEngine eng(fs, "/pst/backup", opts);
     EXPECT_FALSE(eng.hq_upload_available());
     auto sealed = eng.seal_for_hq("config");
     EXPECT_FALSE(sealed.ok());

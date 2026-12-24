@@ -15,20 +15,14 @@
 // ============================================================================
 /**
  * @file daemons/backup/include/instr/backup/domain.h
- * @brief YAML lists the paths; tar them into an archive; restore by
- *
- * untarring (REQ §7.10). Snapshot /pst/system under istate's direction;
- * manifest inside the archive; excludes factory/ and WireGuard keys; local
- * archives encrypted with a key derived from device identity; transactional
- * restore with preview.
- *
+ * @brief backup domain logic: encrypted configuration archives, full validation before a restore, retention (REQ §7.10)
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
 #pragma once
-#include <functional>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -36,8 +30,6 @@
 #include "instr/common/crypto.h"
 #include "instr/common/error.h"
 #include "instr/common/filesystem.h"
-#include "instr/common/tar.h"
-#include "instr/common/timestamps.h"
 
 namespace instr
 {
@@ -48,118 +40,116 @@ namespace backup
 namespace domain
 {
 
+/// @brief Largest archive accepted or made. Configurations are a few hundred KiB at most.
+inline constexpr size_t kMaxArchive = 2 * 1024 * 1024;
+
+/// @brief Configuration files by name: "networkd/config.yaml" → contents.
+using FileSet = std::map<std::string, std::string>;
+
+/// @brief What istate hands out for one backup or restore. Never written to disk here.
+struct Snapshot
+{
+    FileSet files;                    ///< Current configuration.
+    std::string key;                  ///< This device's archive key, 32 bytes.
+    std::string device_serial;        ///< This device.
+    std::string hardware_revision;    ///< Its board revision.
+    std::string schema_version;       ///< Configuration schema version.
+    std::string firmware_version;     ///< Suite version.
+    uint64_t budget_bytes = 0;        ///< Space all archives together may use; 0 = no limit.
+};
+
 /// @brief Manifest embedded in every backup archive.
 struct BackupManifest
 {
     std::string device_serial;                    ///< Originating device.
     std::string hardware_revision;                ///< Board revision.
-    std::string schema_version;                   ///< Manifest schema version.
+    std::string schema_version;                   ///< Configuration schema version.
     std::string firmware_version;                 ///< Build version at backup time.
     int64_t created_unix_s = 0;                   ///< Creation time.
-    std::vector<std::string> files;                ///< Relative paths inside the archive.
-    std::map<std::string, std::string> sha256;     ///< Per-file integrity.
+    std::map<std::string, std::string> sha256;    ///< Every file in the archive with its digest.
 };
 
-/// @brief Options controlling backup creation.
-struct BackupOptions
-{
-    std::string device_serial;        ///< Originating device.
-    std::string hardware_revision;    ///< Board revision.
-    std::string schema_version;       ///< Manifest schema version.
-    std::string firmware_version;     ///< Build version.
-    std::string identity_secret;      ///< Key-derivation input (never logged, never stored).
-    ///< HQ's X25519 public key (32 raw bytes). An archive destined for HQ is
-    // sealed to this key, so the upload is unreadable to anything between the
-    // device and HQ — including whatever holds the local archive key (§7.10).
-    std::string hq_public_key;
-};
-
-/// @brief Summary of a stored archive.
+/// @brief A stored archive.
 struct ArchiveInfo
 {
     std::string name;               ///< Archive file name.
     uint64_t size_bytes = 0;        ///< Archive size.
     std::string sha256;             ///< Archive digest.
-    BackupManifest manifest;        ///< Embedded manifest.
+    int64_t created_unix_s = 0;     ///< Creation time, from the name.
 };
 
-/// @brief Backup engine: create, verify, preview and transactional restore, with encryption.
+/// @brief An archive that passed every check.
+struct OpenArchive
+{
+    BackupManifest manifest;   ///< Its manifest.
+    FileSet files;             ///< Its files.
+};
+
+/// @brief One line of a restore preview.
+struct PreviewEntry
+{
+    std::string path;      ///< Affected file.
+    std::string action;    ///< add / replace / unchanged / keep.
+    std::string detail;    ///< Human-readable detail.
+};
+
+/// @brief Options of the engine.
+struct BackupOptions
+{
+    ///< HQ's X25519 public key (32 raw bytes). An archive sealed to it is
+    // unreadable to anything between the device and HQ — including whatever
+    // holds the local archive key (§7.10).
+    std::string hq_public_key;
+};
+
+/// @brief Makes, checks and keeps archives in one directory.
 class BackupEngine
 {
   public:
-    /// @brief Bind the engine to storage and its options.
+    /// @brief Bind the engine.
     /// @param fs Storage backend.
-    /// @param opts Identity, versions and keys.
-    BackupEngine(IFileSystem& fs, const BackupOptions& opts) : fs_(fs), opts_(opts)
+    /// @param dir Archive directory.
+    /// @param opts Options.
+    BackupEngine(IFileSystem& fs, std::string dir, BackupOptions opts = {}) : fs_(fs), dir_(std::move(dir)), opts_(std::move(opts))
     {
     }
 
-    /// @brief Create an archive from the listed paths.
-    ///
-    /// Paths listed by config; istate directs access. Excludes factory/ and
-    /// WireGuard keys unconditionally — device identity is not portable (a
-    /// backup restores config, never identity).
-    ///
-    /// @param paths Paths to archive.
-    /// @param excludes Extra exclusion patterns.
-    /// @param archive_dir Where to store the archive.
+    /// @brief True for a name this engine gives out. Everything else is refused, paths above all.
+    /// @param name Name to check.
+    /// @return True when valid.
+    static bool valid_name(const std::string& name);
+    /// @brief Build an archive: manifest and files, encrypted with the device's key.
+    /// @param snap What to archive.
     /// @param now_unix_s Creation time.
-    /// @return Archive summary, or an error.
-    Result<ArchiveInfo> create(const std::vector<std::string>& paths, const std::vector<std::string>& excludes, const std::string& archive_dir, int64_t now_unix_s);
+    /// @return The archive bytes, or an error; without a key there is no archive.
+    static Result<std::string> seal(const Snapshot& snap, int64_t now_unix_s);
+    /// @brief Decrypt an archive and check all of it against its manifest and this device.
+    /// @param blob Archive bytes.
+    /// @param snap This device's key, revision and schema version.
+    /// @return The contents, or the first thing that is wrong.
+    static Result<OpenArchive> open(const std::string& blob, const Snapshot& snap);
+    /// @brief What restoring would change.
+    /// @param archive Checked archive.
+    /// @param current Current configuration.
+    /// @return One entry per file on either side.
+    static std::vector<PreviewEntry> preview(const OpenArchive& archive, const FileSet& current);
 
-    /// @brief List archives in a directory.
-    /// @param archive_dir Directory to scan.
-    /// @return Archive summaries, oldest first.
-    std::vector<ArchiveInfo> list(const std::string& archive_dir) const;
-    /// @brief Read and verify a manifest.
-    /// @param archive_path Archive to inspect.
-    /// @return The embedded manifest, or an error.
-    Result<BackupManifest> read_manifest(const std::string& archive_path) const;
-
-    /// @brief Restore preview: what will change before committing.
-    struct PreviewEntry
-    {
-        std::string path;      ///< Affected path.
-        std::string action;    ///< add / replace / delete / unchanged.
-        std::string detail;    ///< Human-readable detail.
-    };
-    /// @brief Compatibility verdict of an archive against this board.
-    enum class Compatibility
-    {
-        Ok,                  ///< Restorable as-is.
-        HardwareMismatch,    ///< Different board revision.
-        SchemaMismatch       ///< Unknown manifest schema.
-    };
-    /// @brief Full preview of a restore.
-    struct RestorePreview
-    {
-        Compatibility compatibility = Compatibility::Ok;   ///< Verdict.
-        bool replacement_board = false;   ///< Manifest serial != ours → config-only + re-enroll.
-        std::vector<PreviewEntry> entries;     ///< Per-path actions.
-    };
-    /// @brief Compute the restore preview for an archive.
-    /// @param archive_path Archive to preview.
-    /// @param restore_roots Roots restores may touch.
-    /// @return The preview, or an error.
-    Result<RestorePreview> restore_preview(const std::string& archive_path, const std::vector<std::string>& restore_roots);
-
-    /// @brief Transactional restore: completes fully or leaves prior state.
-    ///
-    /// 1) extract to a staging dir; 2) verify every hash; 3) commit via the
-    /// commit callback (istate direction); 4) on any failure, leave prior
-    /// state intact.
-    using CommitFn = std::function<Error(const std::vector<tar::FileEntry>&)>;
-    /// @brief Run the transactional restore.
-    /// @return Number of entries committed, or an error (prior state intact).
-    /// @param archive_path Archive to restore.
-    /// @param commit istate-directed commit callback.
-    Result<size_t> restore_commit(const std::string& archive_path, const CommitFn& commit);
-
-    /// @brief Decide whether a relative path is excluded by the built-ins and @p excludes.
-    /// @param rel Relative path to test.
-    /// @param excludes Configured exclusion patterns.
-    /// @return True when excluded.
-    static bool excluded_path(const std::string& rel, const std::vector<std::string>& excludes);
+    /// @brief Make an archive, store it atomically, then apply the retention rules.
+    /// @param snap What to archive.
+    /// @param now_unix_s Creation time.
+    /// @param retain Most archives to keep.
+    /// @return The stored archive.
+    Result<ArchiveInfo> create(const Snapshot& snap, int64_t now_unix_s, uint32_t retain);
+    /// @brief Read a stored archive.
+    /// @param name Archive name.
+    /// @return Its bytes.
+    Result<std::string> read(const std::string& name) const;
+    /// @brief Stored archives, newest first.
+    std::vector<ArchiveInfo> list() const;
+    /// @brief Delete the oldest archives beyond the count or the space. The newest always stays.
+    /// @param retain Most archives to keep.
+    /// @param budget_bytes Most bytes to keep; 0 = no limit.
+    void prune(uint32_t retain, uint64_t budget_bytes);
 
     /// @brief Seal plaintext for upload to HQ (§7.10).
     ///
@@ -188,20 +178,9 @@ class BackupEngine
     }
 
   private:
-    /// @brief Archive-encryption key: HKDF over identity serial+secret.
-    /// @return The identity-derived archive key.
-    std::string key_for_archive() const;
-    /// @brief Decrypt a locally sealed archive.
-    /// @param blob Sealed archive bytes.
-    /// @return The decrypted archive, or an error.
-    Result<tar::FileEntry> decrypt_archive(const std::string& blob) const;
-    /// @brief Seal an archive with the local identity-derived key.
-    /// @param tar_bytes Archive bytes to seal.
-    /// @return The sealed archive bytes.
-    std::string encrypt_archive(const std::string& tar_bytes) const;
-
     IFileSystem& fs_;        ///< Storage backend.
-    BackupOptions opts_;     ///< Identity, versions and keys.
+    std::string dir_;        ///< Archive directory.
+    BackupOptions opts_;     ///< Options.
 };
 
 } // namespace domain
