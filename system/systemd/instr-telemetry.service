@@ -45,7 +45,8 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 LimitNOFILE=2048
-MemoryMax=64M
+# Measured (test/device, unsent buffer full, istate gone and back): 36 MiB peak.
+MemoryMax=96M
 
 [Install]
 WantedBy=multi-user.target
