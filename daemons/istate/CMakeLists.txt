@@ -4,6 +4,7 @@ set(DAEMON_SRC
   src/core.cpp
   src/hq_commands.cpp
   src/http_transfer.cpp
+  src/hub_server.cpp
   src/hubs.cpp
   src/northbound.cpp
   src/orchestrator.cpp

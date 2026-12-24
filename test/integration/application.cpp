@@ -94,7 +94,7 @@ struct AppTopology
     std::string run_dir;
     IstateOptions opts;
     std::unique_ptr<IstateCore> core;
-    std::unique_ptr<grpc::Server> server;
+    std::unique_ptr<HubServer> server;
     std::vector<std::unique_ptr<grpc::Service>> services;
 
     std::unique_ptr<alarms::AlarmsCore> alarm_core;

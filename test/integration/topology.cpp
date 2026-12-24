@@ -97,7 +97,7 @@ struct Topology
     std::string run_dir;
     IstateOptions opts;
     std::unique_ptr<IstateCore> core;
-    std::unique_ptr<grpc::Server> server;
+    std::unique_ptr<HubServer> server;
     std::vector<std::unique_ptr<grpc::Service>> services;
 
     // Spoke cores and their channels — the same objects the daemons build.
@@ -419,4 +419,48 @@ TEST(Topology, ThreeSpokesRunTogetherAndAllRegister)
     EXPECT_TRUE(wait_for([&] { return t.mon->config_revision() > 0 && t.flt->config_revision() > 0 && t.tel->config_revision() > 0; }));
     EXPECT_NEAR(t.tel_core->config().interval, 0.5, 1e-9);
     EXPECT_NEAR(t.fault_core->config().poll_interval_s, 0.2, 1e-9);
+}
+
+/// @brief A socket serves its own service and nothing else.
+TEST(Topology, ASpokeSocketDoesNotServeOtherServices)
+{
+    Topology t;
+    ASSERT_NE(t.server, nullptr);
+    auto call = [&](const std::string& socket) {
+        auto stub = istate::ConfigurationApi::NewStub(grpc::CreateChannel(t.target(socket), grpc::InsecureChannelCredentials()));
+        grpc::ClientContext ctx;
+        ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+        istate::SystemInfoRequest req;
+        istate::SystemInfo info;
+        return stub->GetSystemInfo(&ctx, req, &info).error_code();
+    };
+    EXPECT_EQ(call("configuration"), grpc::StatusCode::OK);
+    // Holding a spoke socket must not be a way into the Configuration API.
+    EXPECT_EQ(call("telemetry"), grpc::StatusCode::UNIMPLEMENTED);
+}
+
+/// @brief A connection from any uid but the socket's owner is refused.
+TEST(Topology, PeerUidIsChecked)
+{
+    if (::geteuid() == 0) GTEST_SKIP() << "root may open every socket";
+    Topology t;
+    istate::ConfigurationApi::Service service;
+    HubEndpoint mine{"mine", &service, "no-such-user", "no-such-group", true};
+    HubEndpoint other{"other", &service, "nobody", "nogroup", true};
+    auto hub = HubServer::start(t.run_dir, {mine, other}, t.log);
+    ASSERT_NE(hub, nullptr);
+    auto call = [&](const std::string& socket) {
+        auto stub = istate::ConfigurationApi::NewStub(grpc::CreateChannel(t.target(socket), grpc::InsecureChannelCredentials()));
+        grpc::ClientContext ctx;
+        ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+        istate::SystemInfoRequest req;
+        istate::SystemInfo info;
+        return stub->GetSystemInfo(&ctx, req, &info).error_code();
+    };
+    EXPECT_EQ(call("mine"), grpc::StatusCode::UNIMPLEMENTED); // reached the (empty) service
+    EXPECT_EQ(call("other"), grpc::StatusCode::UNAVAILABLE);
+    bool logged = false;
+    for (const auto& r : t.log_sink.snapshot())
+        if (r.message.find("refused a connection to other.sock") != std::string::npos) logged = true;
+    EXPECT_TRUE(logged);
 }

@@ -25,14 +25,6 @@
 
 #include "instr/common/version_gen.h"
 
-#include <grp.h>
-#include <pwd.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-
-#include <cerrno>
-#include <cstring>
 #include <chrono>
 #include <thread>
 
@@ -45,49 +37,6 @@ namespace istate
 using transport::GenericHubMsg;
 using transport::GenericSpokeMsg;
 using transport::HubServiceBase;
-
-// Socket permissions are how the call graph is enforced (§3.1, §10): each
-// spoke's registration socket is mode 0660 owned instr:instr-<daemon>, so
-// only that daemon's own user can dial it. A single shared group would let
-// any spoke call any other's hub service, which is the N x N mesh R1 exists
-// to prevent — expressed in filesystem permissions rather than in code.
-//
-// Running unprivileged (tests, the host harness, a container without
-// CAP_CHOWN) the chown cannot succeed. That is reported once, loudly, rather
-// than passed over: on a device it means the enforcement is not in place.
-/// @brief Create/chown one spoke socket so only that daemon's user may connect (§3.1).
-/// @param path Socket path to create/chown.
-/// @param daemon Owning daemon (its user is looked up).
-/// @param log Logger for diagnostics.
-/// @return True when the socket was prepared.
-static bool own_socket(const std::string& path, const std::string& daemon, Logger* log)
-{
-    if (::chmod(path.c_str(), 0660) != 0)
-    {
-        if (log) log->warning("istate", "cannot chmod " + path + ": " + std::strerror(errno));
-        return false;
-    }
-    // "configuration" is the local UI peer (§3.3), which runs as its own user.
-    // "application" is the colocated-application face (R5, §7.8): it is owned
-    // by istate and grouped to instr-apps, because there is no single
-    // application user — any number of apps join that group.
-    const bool app_face = daemon == "application";
-    const std::string user = app_face ? "instr-istate" : daemon == "configuration" ? "instr-configuration" : "instr-" + daemon;
-    const std::string group = app_face ? "instr-apps" : "instr";
-    struct passwd* pw = ::getpwnam(user.c_str());
-    struct group* gr = ::getgrnam(group.c_str());
-    if (!pw || !gr)
-    {
-        if (log) log->warning("istate", "socket ownership not applied for " + path + ": no such user '" + user + "' or group '" + group + "'");
-        return false;
-    }
-    if (::chown(path.c_str(), pw->pw_uid, gr->gr_gid) != 0)
-    {
-        if (log) log->warning("istate", "cannot chown " + path + " to " + user + ":" + group + ": " + std::strerror(errno) + " — the socket call graph is NOT enforced");
-        return false;
-    }
-    return true;
-}
 
 // ---- typed per-spoke hub services ----
 
@@ -1428,19 +1377,8 @@ class ApplicationApiImpl final : public istate::ApplicationApi::Service
 /// @param run_dir Directory holding the sockets.
 /// @param services Receives the built hub services.
 /// @return The started server, or nullptr when startup failed.
-std::unique_ptr<grpc::Server> build_hub_server(IstateCore& core, const std::string& run_dir, std::vector<std::unique_ptr<grpc::Service>>* services)
+std::unique_ptr<HubServer> build_hub_server(IstateCore& core, const std::string& run_dir, std::vector<std::unique_ptr<grpc::Service>>* services)
 {
-    grpc::ServerBuilder builder;
-    // Ownership can only be applied once the socket file exists, which is
-    // after BuildAndStart — applying it here (as this once did) chmod'd a
-    // path that was not there yet and silently achieved nothing.
-    std::vector<std::string> socket_names;
-    auto own = [&](const std::string& name) {
-        std::string path = run_dir + "/" + name + ".sock";
-        builder.AddListeningPort("unix:" + path, grpc::InsecureServerCredentials());
-        socket_names.push_back(name);
-        return path;
-    };
     auto monitor = std::make_unique<MonitorHubImpl>(core, "monitord");
     auto network = std::make_unique<NetworkHubImpl>(core, "networkd");
     auto hardware = std::make_unique<HardwareHubImpl>(core, "hardware");
@@ -1479,28 +1417,24 @@ std::unique_ptr<grpc::Server> build_hub_server(IstateCore& core, const std::stri
         return it != routes.end() && it->second(m);
     });
 
-    own("monitord");
-    builder.RegisterService(monitor.get());
-    own("networkd");
-    builder.RegisterService(network.get());
-    own("hardware");
-    builder.RegisterService(hardware.get());
-    own("faults");
-    builder.RegisterService(faults.get());
-    own("alarms");
-    builder.RegisterService(alarms.get());
-    own("logmanager");
-    builder.RegisterService(logs.get());
-    own("telemetry");
-    builder.RegisterService(telemetry.get());
-    own("ota");
-    builder.RegisterService(ota.get());
-    own("backup");
-    builder.RegisterService(backup.get());
-    own("configuration");
-    builder.RegisterService(config.get());
-    own("application");
-    builder.RegisterService(application.get());
+    // Socket permissions and the peer's uid enforce the call graph (§3.1, §10):
+    // a spoke's socket belongs to that spoke's user, so no spoke can dial
+    // another's hub service. The Configuration UI and colocated applications
+    // are reached through group membership instead (§3.3, R5).
+    auto spoke = [](const std::string& name, grpc::Service* svc) { return HubEndpoint{name, svc, "instr-" + name, "instr-istate", true}; };
+    const std::vector<HubEndpoint> endpoints = {
+        spoke("monitord", monitor.get()),
+        spoke("networkd", network.get()),
+        spoke("hardware", hardware.get()),
+        spoke("faults", faults.get()),
+        spoke("alarms", alarms.get()),
+        spoke("logmanager", logs.get()),
+        spoke("telemetry", telemetry.get()),
+        spoke("ota", ota.get()),
+        spoke("backup", backup.get()),
+        {"configuration", config.get(), "instr-istate", "instr-config", false},
+        {"application", application.get(), "instr-istate", "instr-apps", false},
+    };
 
     if (services)
     {
@@ -1516,15 +1450,7 @@ std::unique_ptr<grpc::Server> build_hub_server(IstateCore& core, const std::stri
         services->push_back(std::move(config));
         services->push_back(std::move(application));
     }
-    auto server = builder.BuildAndStart();
-    if (server)
-    {
-        size_t owned = 0;
-        for (const auto& name : socket_names)
-            if (own_socket(run_dir + "/" + name + ".sock", name, &core.log())) ++owned;
-        if (owned != socket_names.size()) core.log().warning("istate", "socket ownership applied to " + std::to_string(owned) + " of " + std::to_string(socket_names.size()) + " sockets; per-daemon access control is degraded");
-    }
-    return server;
+    return HubServer::start(run_dir, endpoints, core.log());
 }
 
 // ---- HQ session client ----

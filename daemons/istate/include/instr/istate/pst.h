@@ -208,6 +208,11 @@ class PstStore
     }
 
   private:
+    /// @brief Remove everything inside a directory, keeping the directory itself.
+    Error clear_dir(const std::string& rel);
+    /// @brief Empty every state directory istate has access to.
+    Error clear_state();
+
     IFileSystem& fs_;            ///< Storage backend.
     std::string root_;           ///< /pst root.
     BudgetManager& budgets_;     ///< Budget enforcement (not owned).

@@ -60,14 +60,6 @@ std::map<std::string, std::string> load_defaults(instr::IFileSystem& fs, const s
     return out;
 }
 
-// gRPC servers are truthy via operator bool.
-/// @brief True when the gRPC server has started.
-/// @param s Server to check.
-/// @return True when BuildAndStart succeeded.
-inline bool server_up(const std::unique_ptr<grpc::Server>& s)
-{
-    return s != nullptr;
-}
 } // namespace
 
 /// @brief istate entry: parse args, boot the core, serve until stopped.
@@ -137,7 +129,7 @@ int main(int argc, char** argv)
 
     std::vector<std::unique_ptr<grpc::Service>> services;
     auto server = instr::istate::build_hub_server(core, run_dir, &services);
-    if (!server_up(server))
+    if (!server)
     {
         std::fprintf(stderr, "istate: gRPC server failed to start\n");
         return 1;

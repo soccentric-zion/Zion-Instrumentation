@@ -24,10 +24,14 @@
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <fstream>
 
 #include <gtest/gtest.h>
 
+#include "instr/common/atomic_file.h"
 #include "instr/common/filesystem.h"
 #include <chrono>
 #include <thread>
@@ -98,6 +102,46 @@ TEST(SimulatedFs, RecursiveRemoveAndList)
     EXPECT_TRUE(fs.remove("/pst/system", true).ok());
     EXPECT_FALSE(fs.exists("/pst/system/istate/config.yaml"));
     EXPECT_TRUE(fs.exists("/pst/state/spool/x.seg")); // state untouched
+}
+
+/// @brief New files are private to the daemon, whatever the umask (keys live here).
+TEST(NativeFs, FilesAndDirectoriesArePrivate)
+{
+    char tpl[] = "/tmp/instr-fs-XXXXXX";
+    const std::string dir = ::mkdtemp(tpl);
+    const mode_t old = ::umask(0);
+    NativeFileSystem fs;
+    ASSERT_TRUE(fs.mkdirs(dir + "/a/b").ok());
+    ASSERT_TRUE(fs.write(dir + "/a/b/key", "secret").ok());
+    ASSERT_TRUE(AtomicFile::write_protected(fs, dir + "/a/b/conf", "x: 1").ok());
+    ::umask(old);
+    auto mode = [](const std::string& p) {
+        struct stat st;
+        return ::stat(p.c_str(), &st) == 0 ? unsigned(st.st_mode & 07777) : 0u;
+    };
+    EXPECT_EQ(mode(dir + "/a"), 0700u);
+    EXPECT_EQ(mode(dir + "/a/b"), 0700u);
+    auto files = fs.list_dir(dir + "/a/b");
+    ASSERT_TRUE(files.ok());
+    EXPECT_GE(files->size(), 4u); // key, conf, conf.checksum, conf.bak
+    for (const auto& f : *files) EXPECT_EQ(mode(dir + "/a/b/" + f), 0600u) << f;
+    EXPECT_TRUE(fs.remove(dir, true).ok());
+}
+
+/// @brief Recursive removal deletes a link, never what it points at.
+TEST(NativeFs, RemoveDoesNotFollowLinks)
+{
+    char tpl[] = "/tmp/instr-fs-XXXXXX";
+    const std::string dir = ::mkdtemp(tpl);
+    NativeFileSystem fs;
+    ASSERT_TRUE(fs.mkdirs(dir + "/keep").ok());
+    ASSERT_TRUE(fs.write(dir + "/keep/file", "x").ok());
+    ASSERT_TRUE(fs.mkdirs(dir + "/wipe").ok());
+    ASSERT_EQ(::symlink((dir + "/keep").c_str(), (dir + "/wipe/link").c_str()), 0);
+    EXPECT_TRUE(fs.remove(dir + "/wipe", true).ok());
+    EXPECT_FALSE(fs.exists(dir + "/wipe"));
+    EXPECT_TRUE(fs.exists(dir + "/keep/file"));
+    EXPECT_TRUE(fs.remove(dir, true).ok());
 }
 
 // ---- ctrl server/client loopback over a real UDS socket ----

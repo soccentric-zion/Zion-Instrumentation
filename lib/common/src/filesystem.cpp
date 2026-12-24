@@ -71,7 +71,7 @@ Result<std::string> NativeFileSystem::read(const std::string& path)
 Error NativeFileSystem::write(const std::string& path, const std::string& data, bool append)
 {
     int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
-    int fd = ::open(path.c_str(), flags, 0644);
+    int fd = ::open(path.c_str(), flags, 0600);
     if (fd < 0) return Error::make(Errc::Io, "open failed: " + std::string(strerror(errno)), path);
     size_t off = 0;
     while (off < data.size())
@@ -99,9 +99,9 @@ Error NativeFileSystem::mkdirs(const std::string& path)
     for (size_t i = 0; i < path.size(); ++i)
     {
         cur += path[i];
-        if (path[i] == '/' && i > 0) { ::mkdir(cur.substr(0, i).c_str(), 0755); }
+        if (path[i] == '/' && i > 0) { ::mkdir(cur.substr(0, i).c_str(), 0700); }
     }
-    if (::mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) return Error::make(Errc::Io, "mkdir failed: " + std::string(strerror(errno)), path);
+    if (::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) return Error::make(Errc::Io, "mkdir failed: " + std::string(strerror(errno)), path);
     return Error::none();
 }
 
@@ -112,7 +112,8 @@ Error NativeFileSystem::mkdirs(const std::string& path)
 Error NativeFileSystem::remove(const std::string& path, bool recursive)
 {
     struct stat st;
-    if (::stat(path.c_str(), &st) != 0) return Error::make(Errc::NotFound, "not found", path);
+    // lstat: a link is removed, never what it points at.
+    if (::lstat(path.c_str(), &st) != 0) return Error::make(Errc::NotFound, "not found", path);
     if (S_ISDIR(st.st_mode))
     {
         if (!recursive) return Error::make(Errc::Busy, "directory not empty and recursive=false", path);

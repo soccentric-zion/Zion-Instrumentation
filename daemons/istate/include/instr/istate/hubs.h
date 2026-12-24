@@ -17,7 +17,7 @@
  * @file daemons/istate/include/instr/istate/hubs.h
  * @brief gRPC server wiring: nine per-spoke hub services (one socket per
  *
- * daemon, mode 0660 owned instr:<daemon>), the Configuration API (§3.3),
+ * daemon, mode 0660 owned instr-<daemon>:instr-istate), the Configuration API (§3.3),
  * and the HQ session client (istate dials HqPeer over the tunnel, §3.4).
  *
  * @author Sandesh Ghimire (sandesh@soccentric)
@@ -40,6 +40,7 @@
 #include "telemetry.grpc.pb.h"
 
 #include "instr/istate/core.h"
+#include "instr/istate/hub_server.h"
 
 namespace instr
 {
@@ -57,7 +58,7 @@ namespace istate
 /// @param run_dir Directory holding the sockets.
 /// @param services Receives the built hub services (for the server's lifetime).
 /// @return The started server, or nullptr when startup failed.
-std::unique_ptr<grpc::Server> build_hub_server(IstateCore& core, const std::string& run_dir, std::vector<std::unique_ptr<grpc::Service>>* services);
+std::unique_ptr<HubServer> build_hub_server(IstateCore& core, const std::string& run_dir, std::vector<std::unique_ptr<grpc::Service>>* services);
 
 /// @brief HQ session client: dials HqPeer over the tunnel, pushes spooled data,
 /// receives config pushes / OTA commands / backpressure.

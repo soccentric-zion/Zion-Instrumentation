@@ -28,6 +28,7 @@
  */
 
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -106,13 +107,18 @@ TEST(SystemFiles, EveryDaemonRunsAsItsOwnUnprivilegedUser)
     }
 }
 
-/// @brief The configuration peer service has its own unprivileged user.
-TEST(SystemFiles, ConfigurationPeerHasItsOwnUser)
+/// @brief Only the web UI's user is let in to the Configuration API socket.
+TEST(SystemFiles, ConfigurationPeerIsAdmittedByGroup)
 {
-    // Configuration is architecturally a spoke (§3.3) and needs a user for the
-    // same reason: its socket is owned by it and nothing else.
+    // configuration.sock is instr-istate:instr-config 0660: the web UI's user
+    // reaches it through that group, and no daemon is a member.
     const std::string users = slurp(std::string(REPO_ROOT) + "/system/sysusers.d/instrumentation.conf");
-    EXPECT_NE(users.find("u instr-configuration "), std::string::npos);
+    EXPECT_NE(users.find("\ng instr-config "), std::string::npos);
+    EXPECT_NE(users.find("\nm webconfig instr-config\n"), std::string::npos);
+    EXPECT_EQ(count_of(users, " instr-config\n"), 1u) << "someone else is in instr-config";
+    // The ota spoke, and not istate, is a client of Zion-OTA-Agent.
+    EXPECT_NE(users.find("\nm instr-ota zion-ota\n"), std::string::npos);
+    EXPECT_EQ(count_of(users, " zion-ota\n"), 1u);
 }
 
 /// @brief istate can chown spoke sockets to each daemon user (§3.1 socket handover).
@@ -185,7 +191,24 @@ TEST(SystemFiles, RunDirectoryIsDeclaredExactlyOnce)
         if (line.find("/run/instrumentation") != std::string::npos) ++decls;
     }
     EXPECT_EQ(decls, 1u) << "contradictory tmpfiles entries for the same path:\n" << t;
-    EXPECT_NE(t.find("instr-istate instr"), std::string::npos);
+    // Sticky and group-writable: every daemon binds its own control socket
+    // here, and none can remove another's.
+    EXPECT_NE(t.find("\nD /run/instrumentation 1775 instr-istate instr -\n"), std::string::npos);
+}
+
+/// @brief Each daemon has one private state directory, owned by its own user.
+TEST(SystemFiles, PersistentStateIsPrivatePerDaemon)
+{
+    const std::string t = slurp(std::string(REPO_ROOT) + "/system/tmpfiles.d/instrumentation.conf");
+    EXPECT_NE(t.find("\nd /pst/state 0755 root instr -\n"), std::string::npos);
+    std::map<std::string, std::string> dirs = {{"/pst/system", "istate"}, {"/pst/factory", "istate"}, {"/pst/backup", "backup"}};
+    for (const std::string d : kDaemons) dirs["/pst/state/" + (d == "logmanager" ? std::string("logs") : d)] = d;
+    for (const auto& kv : dirs)
+    {
+        EXPECT_NE(t.find("\nd " + kv.first + " 0700 instr-" + kv.second + " instr -\n"), std::string::npos) << kv.first;
+        // Files already there are repaired too: 0600, and owned by today's uid.
+        EXPECT_NE(t.find("\nZ " + kv.first + " ~0700 instr-" + kv.second + " instr -\n"), std::string::npos) << kv.first;
+    }
 }
 
 /// @brief udev rules grant the hardware daemon exactly the devices it drives.

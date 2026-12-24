@@ -81,11 +81,8 @@ PstStore::MountReport PstStore::mount()
     MountReport rep;
     fs_.mkdirs(root_);
     fs_.mkdirs(path("system"));
-    fs_.mkdirs(path("state"));
-    fs_.mkdirs(path("state/alarms"));
-    fs_.mkdirs(path("state/spool"));
-    fs_.mkdirs(path("state/ota"));
-    fs_.mkdirs(path("backup"));
+    // The other daemons' directories belong to them; tmpfiles.d creates those.
+    fs_.mkdirs(path("state/istate"));
 
     rep.virgin = !fs_.exists(path("system/.schema-version"));
 
@@ -228,38 +225,68 @@ std::vector<std::string> PstStore::migrate(const std::map<std::string, std::stri
     return added;
 }
 
+/// @brief Remove everything inside a directory, keeping the directory itself.
+///
+/// On a device the directories under /pst are created by tmpfiles.d inside a
+/// root-owned parent, so istate can empty its own but not remove them.
+/// @param rel Directory under the /pst root.
+/// @return ok(), or the first error.
+Error PstStore::clear_dir(const std::string& rel)
+{
+    auto entries = fs_.list_dir(path(rel));
+    if (!entries.ok()) return entries.error;
+    Error first = Error::none();
+    for (const auto& name : *entries)
+    {
+        Error e = fs_.remove(path(rel + "/" + name), true);
+        if (!e.ok() && first.ok()) first = e;
+    }
+    return first;
+}
+
+/// @brief Empty every state directory istate has access to.
+/// @return ok(), or an error when istate's own state could not be removed.
+Error PstStore::clear_state()
+{
+    auto entries = fs_.list_dir(path("state"));
+    if (!entries.ok()) return entries.error;
+    for (const auto& name : *entries)
+    {
+        if (name == "istate") continue;
+        // On a device this directory is private to another daemon.
+        (void)clear_dir("state/" + name);
+    }
+    return fs_.exists(path("state/istate")) ? clear_dir("state/istate") : Error::none();
+}
+
 /// @brief System reset: wipe system/ and state/, keep factory/ and backup/.
 /// @param defaults Image defaults for reseeding system/.
 Error PstStore::system_reset(const std::map<std::string, std::string>& defaults)
 {
-    // Wipes system/ and state/; keeps factory/ and backup/ (§6.1).
-    Error e = fs_.remove(path("system"), true);
+    Error e = clear_dir("system");
     if (!e.ok()) return e;
-    e = fs_.remove(path("state"), true);
+    e = clear_state();
     if (!e.ok()) return e;
-    fs_.mkdirs(path("system"));
-    fs_.mkdirs(path("state"));
-    fs_.mkdirs(path("state/alarms"));
-    fs_.mkdirs(path("state/spool"));
-    fs_.mkdirs(path("state/ota"));
+    fs_.mkdirs(path("state/istate"));
     return seed_defaults(defaults);
 }
 
 /// @brief Factory reset: wipe everything (explicitly gated).
 Error PstStore::factory_reset()
 {
-    // Everything; manufacturing operation only, must be explicitly gated by
-    // the caller (ResetRequest.confirmation == "FACTORY-RESET").
-    Error e = fs_.remove(path("system"), true);
+    // The caller gates this (ResetRequest.confirmation == "FACTORY-RESET").
+    Error e = clear_dir("system");
     if (!e.ok()) return e;
-    e = fs_.remove(path("state"), true);
+    e = clear_state();
     if (!e.ok()) return e;
-    e = fs_.remove(path("factory"), true);
-    if (!e.ok()) return e;
-    e = fs_.remove(path("backup"), true);
-    if (!e.ok()) return e;
+    if (fs_.exists(path("factory")))
+    {
+        e = clear_dir("factory");
+        if (!e.ok()) return e;
+    }
+    (void)clear_dir("backup"); // private to the backup daemon on a device
     fs_.mkdirs(path("system"));
-    fs_.mkdirs(path("state"));
+    fs_.mkdirs(path("state/istate"));
     return Error::none();
 }
 

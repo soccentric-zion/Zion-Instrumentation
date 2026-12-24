@@ -41,13 +41,13 @@ IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform&
                                                                                                                                                                                                                       fs,
                                                                                                                                                                                                                       [&] {
                                                                                                                                                                                                                           SpoolConfig c;
-                                                                                                                                                                                                                          c.dir = opts_.pst_root + "/state/spool";
+                                                                                                                                                                                                                          c.dir = opts_.pst_root + "/state/istate/spool";
                                                                                                                                                                                                                           c.max_bytes = opts_.spool_max_bytes;
                                                                                                                                                                                                                           c.segment_bytes = 4 * 1024 * 1024;
                                                                                                                                                                                                                           return c;
                                                                                                                                                                                                                       }(),
                                                                                                                                                                                                                       &budgets_),
-      config_service_(pst_, fs), audit_(fs, opts_.pst_root + "/state/audit.log", 2000), reconciler_(ts)
+      config_service_(pst_, fs), audit_(fs, opts_.pst_root + "/state/istate/audit.log", 2000), reconciler_(ts)
 {
     budgets_.set_budget("spool", uint64_t(opts_.budget_spool));
     budgets_.set_budget("logs", uint64_t(opts_.budget_logs));
@@ -70,7 +70,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         pending_alarms_.push_back({INSTR_ALARM_ISTATE_PST_CORRUPT, std::to_string(mount.corrupt.size()) + " /pst file(s) failed both copies"});
     }
     // Unclean shutdown detection via the clean-shutdown marker (§11). The
-    // marker lives under /pst/state — /run is tmpfs and would be empty on
+    // marker lives under /pst/state/istate — /run is tmpfs and would be empty on
     // every boot, which would report every boot as unclean.
     observed_clean_shutdown_ = fs_.exists(clean_shutdown_marker_path());
     if (!observed_clean_shutdown_)
@@ -653,13 +653,13 @@ Result<bool> IstateCore::factory_reset(const std::string& actor, const std::stri
 /// @return The marker file path.
 std::string IstateCore::clean_shutdown_marker_path() const
 {
-    return opts_.pst_root + "/state/clean-shutdown";
+    return opts_.pst_root + "/state/istate/clean-shutdown";
 }
 
 /// @brief Write the clean-shutdown marker.
 void IstateCore::write_clean_shutdown_marker()
 {
-    fs_.mkdirs(opts_.pst_root + "/state");
+    fs_.mkdirs(opts_.pst_root + "/state/istate");
     fs_.write(clean_shutdown_marker_path(), std::to_string(ts_.wall_ns()));
     // The suite is now in a clean-shutdown state; system_info reports it.
     observed_clean_shutdown_ = true;

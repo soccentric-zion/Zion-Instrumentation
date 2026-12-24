@@ -9,7 +9,11 @@
 set -eu
 
 RUN_DIR=/run/instrumentation
-mkdir -p "$RUN_DIR" /pst/system /pst/state /pst/factory/identity
+mkdir -p "$RUN_DIR" /pst/system /pst/backup /pst/factory/identity
+# On a device systemd-tmpfiles creates these (system/tmpfiles.d).
+for d in istate networkd monitord hardware faults alarms logs telemetry ota backup; do
+  mkdir -p "/pst/state/$d"
+done
 
 # A factory identity is normally written by the manufacturing tool. Without
 # one istate boots unprovisioned, which is legal but makes the container
