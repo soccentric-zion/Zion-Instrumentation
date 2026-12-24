@@ -167,7 +167,6 @@ Messages: `HealthScore`, `TelemetryRecord`, `TelemetryBatch`, `TelemetrySpokeFra
 - `fault-rules.schema.json` — Kernel-log anomaly signature rule set (REQ §7.5)
 - `faults.schema.json` — faults configuration (REQ \u00a77.5)
 - `hardware.schema.json` — hardware configuration (REQ \u00a77.4)
-- `identity.schema.json` — Factory identity (REQ §6: /pst/factory/identity/identity.yaml)
 - `istate-time-policy.schema.json` — Time policy (REQ §7.1: istate owns policy, networkd applies)
 - `istate.schema.json` — istate configuration (REQ \u00a77.1)
 - `logmanager.schema.json` — logmanager configuration (REQ \u00a77.7)
