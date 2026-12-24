@@ -215,9 +215,11 @@ async def scenario() -> None:
 
     kills = {"istate": 0, "gateway": 0}
     task = asyncio.create_task(killer())
-    end = time.monotonic() + 45
+    start = time.monotonic()
+    enough = lambda: len(marks) > 100 and min(kills.values()) >= 3  # noqa: E731
     n = 0
-    while time.monotonic() < end:
+    # At least 45 s, longer on a slow machine.
+    while (spent := time.monotonic() - start) < 45 or (spent < 300 and not enough()):
         n += 1
         mark = f"mark-{n}"
         try:
@@ -229,7 +231,7 @@ async def scenario() -> None:
     stop.set()
     await task
     print(f"     {len(marks)} events acknowledged, {len(uncertain)} uncertain, killed {kills}")
-    check("enough of everything happened", len(marks) > 100 and min(kills.values()) >= 3)
+    check("enough of everything happened", enough())
     check("the spool empties", await until(lambda: ui.link().state == "online" and ui.link().spool_pending == 0, 90), ui.link())
     seen: dict[str, int] = {}
     for actor in await rows(select(DeviceEvent.actor).where(DeviceEvent.device_id == device_id, DeviceEvent.actor.like("mark-%"))):
