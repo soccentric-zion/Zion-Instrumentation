@@ -55,6 +55,12 @@ foreach(d monitord networkd hardware faults alarms logmanager telemetry ota back
   gtest_discover_tests(unit_${d})
 endforeach()
 
+# ---- the settings document of networkd: validation and golden files ----
+add_executable(unit_network_settings ../daemons/networkd/test/test_settings.cpp)
+target_link_libraries(unit_network_settings PRIVATE instr_networkd_settings)
+target_compile_definitions(unit_network_settings PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(unit_network_settings)
+
 # ---- istate domain tests ----
 # istate follows the same src/ include/ test/ shape as every other daemon
 # (§2), so its tests live with it rather than in a directory of their own.

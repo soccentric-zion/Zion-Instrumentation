@@ -1,0 +1,25 @@
+interfaces:
+  - name: bond0
+    type: bond
+    ipv4: {method: static, addresses: [192.168.7.2/24]}
+    ipv6: {method: disabled}
+    bond: {mode: active-backup, members: [end0, end1], primary: end0}
+  - name: br0
+    type: bridge
+    bridge: {members: [end2, lan20], stp: true}
+  - name: lan20
+    type: vlan
+    ipv4: {method: disabled}
+    ipv6: {method: disabled}
+    vlan: {id: 20, parent: end3}
+wireguard:
+  - name: wg0
+    addresses: [10.99.0.2/24]
+    listen_port: 51820
+    mtu: 1420
+    peers:
+      - public_key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+        preshared_key: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="
+        endpoint: "[2001:db8::1]:51820"
+        allowed_ips: [10.99.0.0/24, 10.20.0.0/16]
+        keepalive_s: 25

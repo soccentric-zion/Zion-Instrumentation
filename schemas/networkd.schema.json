@@ -249,7 +249,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535,
-            "description": "Route metric of the default route from this interface; lower is preferred. Default 100."
+            "description": "Metric of the default route from DHCP (IPv4) or gateway; lower is preferred. Default 100."
           },
           "mtu": {
             "type": "integer",

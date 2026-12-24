@@ -40,6 +40,7 @@ interfaces:
   - name: wlan0
     type: wifi
     metric: 600
+    required_for_online: true
     ipv4:
       method: dhcp
     ipv6:

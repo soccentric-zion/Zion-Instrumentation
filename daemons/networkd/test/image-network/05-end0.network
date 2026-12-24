@@ -1,0 +1,11 @@
+# First GigE port: DHCP, and the parent of the tagged VLAN 10 interface.
+[Match]
+Name=end0
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+VLAN=eth-vlan10
+
+[DHCPv4]
+RouteMetric=100

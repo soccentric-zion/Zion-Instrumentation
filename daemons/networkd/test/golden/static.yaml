@@ -1,0 +1,24 @@
+hostname: line-3
+interfaces:
+  - name: end0
+    type: ethernet
+    metric: 50
+    mtu: 1400
+    ipv4: {method: static, addresses: [10.0.0.5/24, 10.0.1.5/24], gateway: 10.0.0.1}
+    ipv6: {method: static, addresses: ["2001:db8::5/64"], gateway: "fe80::1"}
+    routes:
+      - {destination: 172.16.0.0/12, gateway: 10.0.0.254, metric: 20}
+  - name: end1
+    type: ethernet
+    ipv4: {method: dhcp}
+    ipv6: {method: disabled}
+  - name: end2
+    type: ethernet
+    enabled: false
+dns: {servers: [10.0.0.1, "2001:db8::53"], search: [site.example], override_dhcp: true}
+ntp: {servers: [10.0.0.1, ntp.example.org]}
+ssh:
+  enabled: true
+  authorized_keys:
+    - user: zion
+      keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f operator@example"]

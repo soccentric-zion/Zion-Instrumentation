@@ -44,7 +44,7 @@ Timeline events (`StreamEvents`): `config_change` with `"state"` `pending`, `con
 | `ipv4.method` | `dhcp`, `static`, `disabled` |
 | `ipv6.method` | `auto` (router advertisements and DHCPv6), `static`, `disabled` |
 | `ipv4.addresses`, `ipv4.gateway` | Only with `static`. The gateway must lie in one of the subnets; an IPv6 gateway may be link-local |
-| `metric` | Preference of the default route, lower wins |
+| `metric` | Preference of the default route from DHCP (IPv4) or `gateway`, lower wins |
 | `routes` | Static routes through this interface |
 | `mtu`, `mac_address`, `required_for_online`, `description` | Optional |
 | `vlan`, `bond`, `bridge` | Required for the type of the same name, refused for others |
@@ -52,7 +52,7 @@ Timeline events (`StreamEvents`): `config_change` with `"state"` `pending`, `con
 - A physical interface that is not listed keeps the default of the image: DHCP. To switch one off, list it with `enabled: false`.
 - A `vlan`, `bond` or `bridge` exists while it is listed. To remove the VLAN of the image (`eth-vlan10`), drop its entry and keep the one of its parent `end0`.
 - A member of a bond or bridge has no addresses of its own. It need not be listed; if it is, both methods must be `disabled`.
-- The interface of an enabled access point must not be listed with addresses; `wifi.access_point.address` sets them.
+- While the access point is on, the entry of its interface is not used; `wifi.access_point.address` sets the address.
 
 ### dns
 Used on every listed interface that has an IP configuration, next to the servers from DHCP. `override_dhcp: true` ignores the latter.
