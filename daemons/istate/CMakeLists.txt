@@ -5,6 +5,7 @@ set(DAEMON_SRC
   src/core.cpp
   src/device_ops.cpp
   src/hq_commands.cpp
+  src/hq_link.cpp
   src/hq_outbox.cpp
   src/hq_spool.cpp
   src/http_transfer.cpp
@@ -19,6 +20,11 @@ set(DAEMON_SRC
   src/update_flow.cpp
   src/update_service.cpp)
 add_library(instr_istate_lib STATIC ${DAEMON_SRC})
+# A device clock before the build date is known to be wrong. TIMESTAMP honours
+# SOURCE_DATE_EPOCH, and a whole day keeps rebuilds of the same day identical.
+string(TIMESTAMP INSTR_BUILD_EPOCH "%s" UTC)
+math(EXPR INSTR_BUILD_EPOCH "${INSTR_BUILD_EPOCH} / 86400 * 86400")
+set_source_files_properties(src/hq_link.cpp PROPERTIES COMPILE_DEFINITIONS "INSTR_BUILD_EPOCH=${INSTR_BUILD_EPOCH}")
 target_include_directories(instr_istate_lib PUBLIC include)
 # instr_alarm_ids carries the generated alarm-id header (§8): istate declares
 # its own alarms by id, from the same catalog every other component uses.
