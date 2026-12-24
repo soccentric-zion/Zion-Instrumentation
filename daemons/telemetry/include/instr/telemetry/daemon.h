@@ -25,7 +25,9 @@
  */
 
 #pragma once
+#include <atomic>
 #include <memory>
+#include <mutex>
 
 #include "instr/common/command_table.h"
 #include "instr/common/config_sink.h"
@@ -82,11 +84,16 @@ class TelemetryCore
         if (!inputs.empty()) c.health_inputs = inputs;
         if (c.interval <= 0) return Error::make(Errc::InvalidArgument, "interval must be > 0", "telemetry config");
         if (c.batch_max_records == 0) return Error::make(Errc::InvalidArgument, "batch_max_records must be >= 1", "telemetry config");
-        cfg_ = c;
-        shaper_.set_max_records(c.batch_max_records);
-        shaper_.set_flush_interval_s(c.interval);
-        buffer_.set_max_records(c.retention_batches);
-        if (on_config_) on_config_(cfg_);
+        std::function<void(const Config&)> notify;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            cfg_ = c;
+            shaper_.set_max_records(c.batch_max_records);
+            shaper_.set_flush_interval_s(c.interval);
+            buffer_.set_max_records(c.retention_batches);
+            notify = on_config_;
+        }
+        if (notify) notify(c);
         return Error::none();
     }
     /// @brief Install a callback fired when a new config is accepted.
@@ -102,18 +109,17 @@ class TelemetryCore
     {
         return registry_;
     }
-    /// @brief Shaper access.
-    /// @return Shaper access.
-    BatchShaper& shaper()
-    {
-        return shaper_;
-    }
-    /// @brief Retention buffer access.
-    /// @return Retention buffer access.
-    RetentionBuffer& buffer()
-    {
-        return buffer_;
-    }
+    /// @brief Close the open window; the batch joins the unsent ones.
+    /// @return The batch, or std::nullopt when no sample was pending.
+    std::optional<MetricBatch> flush();
+    /// @brief Remove and return the unsent batches, oldest first.
+    std::vector<MetricBatch> take_unsent();
+    /// @brief Unsent batches held.
+    size_t buffered() const;
+    /// @brief Approximate memory of the unsent batches.
+    size_t buffered_bytes() const;
+    /// @brief Batches dropped because too many were unsent.
+    uint64_t dropped() const;
     /// @brief Clock access.
     /// @return Clock access.
     TimeSource& clock()
@@ -133,43 +139,40 @@ class TelemetryCore
     /// @param value Sample value.
     /// @param unit Unit string.
     /// @param tags Dimension tags.
-    void ingest_relayed(const std::string& metric, double value, const std::string& unit, const std::map<std::string, std::string>& tags);
+    /// @return True when the sample completed a batch, which joins the unsent ones.
+    bool ingest_relayed(const std::string& metric, double value, const std::string& unit, const std::map<std::string, std::string>& tags);
     /// @brief Recompute the health score from inputs of the other daemons.
     /// @param in Health inputs from the other daemons.
     void update_health(const HealthInputs& in)
     {
         auto h = compute_health_score(in);
-        shaper().set_health(h);
+        std::lock_guard<std::mutex> lk(mu_);
+        shaper_.set_health(h);
         last_health_ = h;
     }
     /// @brief Last computed health score.
     /// @return The last computed health score.
-    const HealthScoreValue& last_health() const
+    HealthScoreValue last_health() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return last_health_;
     }
     /// @brief Attach reproducibility metadata to emitted batches.
     /// @param m Metadata to attach to emitted batches.
     void set_repro(const ReproMetadata& m)
     {
-        shaper().set_repro(m);
+        std::lock_guard<std::mutex> lk(mu_);
+        shaper_.set_repro(m);
     }
-    /// @brief Install the batch sink (spoke emission).
-    /// @param f Batch sink (spoke emission).
-    void set_sink(std::function<void(const MetricBatch&)> f)
-    {
-        sink_ = std::move(f);
-    }
-
-    uint64_t alarm_registrations_conflict = 0;
+    std::atomic<uint64_t> alarm_registrations_conflict{0};
 
   private:
+    mutable std::mutex mu_;             ///< Guards what follows: the channel, flush timer and ctrl threads all use it.
     TimeSource& ts_;                    ///< Clock (not owned).
     MetricRegistry registry_;           ///< Application-registered metrics.
     BatchShaper shaper_;                ///< Batch shaping and aggregation.
     RetentionBuffer buffer_;            ///< Unsent-batch retention.
     HealthScoreValue last_health_;      ///< Last computed health.
-    std::function<void(const MetricBatch&)> sink_;   ///< Batch sink.
     Config cfg_;                        ///< Current configuration.
     std::function<void(const Config&)> on_config_;   ///< Config-accepted listener.
 };
@@ -207,11 +210,13 @@ class TelemetrySpoke
     {
         return channel_->config_revision();
     }
+    /// @brief Hand the unsent batches to istate; they stay buffered while it is away.
+    void send_unsent();
+
+  private:
     /// @brief Queue a telemetry batch to istate.
     /// @param b Batch to queue.
     void send_batch(const MetricBatch& b);
-
-  private:
     TelemetryCore* core_;                     ///< Domain core (not owned).
     Logger* log_;                             ///< Logger (not owned).
     const CommandTable* table_;               ///< Command table (not owned).

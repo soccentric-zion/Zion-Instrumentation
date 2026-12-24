@@ -37,6 +37,7 @@ namespace telemetry
 /// @return The registration outcome.
 MetricRegistry::Reg TelemetryCore::register_metric(const std::string& name, const std::string& unit, const std::string& type, const std::string& app)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     auto r = registry_.register_metric(name, unit, type, app);
     if (r == MetricRegistry::Reg::Duplicate) ++alarm_registrations_conflict;
     return r;
@@ -47,14 +48,56 @@ MetricRegistry::Reg TelemetryCore::register_metric(const std::string& name, cons
 /// @param value Sample value.
 /// @param unit Unit string.
 /// @param tags Dimension tags.
-void TelemetryCore::ingest_relayed(const std::string& metric, double value, const std::string& unit, const std::map<std::string, std::string>& tags)
+/// @return True when the sample completed a batch.
+bool TelemetryCore::ingest_relayed(const std::string& metric, double value, const std::string& unit, const std::map<std::string, std::string>& tags)
 {
-    auto maybe = shaper_.ingest(metric, value, unit, ts_.mono_ns(), tags);
-    if (maybe)
-    {
-        buffer_.push(*maybe, RetentionBuffer::Class::Telemetry);
-        if (sink_) sink_(*maybe);
-    }
+    // The sample came from another process; its size is part of our memory bound.
+    size_t tag_bytes = 0;
+    for (const auto& t : tags) tag_bytes += t.first.size() + t.second.size();
+    if (metric.empty() || metric.size() > 256 || unit.size() > 64 || tags.size() > 16 || tag_bytes > 1024) return false;
+    std::lock_guard<std::mutex> lk(mu_);
+    auto batch = shaper_.ingest(metric, value, unit, ts_.mono_ns(), tags);
+    if (!batch) return false;
+    buffer_.push(*batch, RetentionBuffer::Class::Telemetry);
+    return true;
+}
+
+/// @brief Close the open window; the batch joins the unsent ones.
+/// @return The batch, or std::nullopt when no sample was pending.
+std::optional<MetricBatch> TelemetryCore::flush()
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    auto batch = shaper_.flush(ts_.mono_ns());
+    if (batch) buffer_.push(*batch, RetentionBuffer::Class::Telemetry);
+    return batch;
+}
+
+/// @brief Remove and return the unsent batches, oldest first.
+std::vector<MetricBatch> TelemetryCore::take_unsent()
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return buffer_.drain();
+}
+
+/// @brief Unsent batches held.
+size_t TelemetryCore::buffered() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return buffer_.size();
+}
+
+/// @brief Approximate memory of the unsent batches.
+size_t TelemetryCore::buffered_bytes() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return buffer_.bytes();
+}
+
+/// @brief Batches dropped because too many were unsent.
+uint64_t TelemetryCore::dropped() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    return buffer_.dropped();
 }
 
 /// @brief Render a metric record as JSON.
@@ -106,7 +149,7 @@ CommandTable build_telemetry_table(TelemetryCore* core)
                return CommandResult::good(std::string("{\"ingested\":true}"));
            }});
     t.add({"flush", "close the current window and emit a batch", {}, [core](const std::string&) {
-               auto b = core->shaper().flush(core->clock().mono_ns());
+               auto b = core->flush();
                if (!b) return CommandResult::good(std::string("{\"emitted\":false}"));
                JValue arr = JValue::array();
                for (const auto& r : b->records) arr.push(record_json(r));
@@ -118,20 +161,21 @@ CommandTable build_telemetry_table(TelemetryCore* core)
            }});
     t.add({"buffer-stats", "retention buffer statistics", {}, [core](const std::string&) {
                JValue o = JValue::object();
-               o.set("buffered", JValue(double(core->buffer().size())));
-               o.set("dropped", JValue(double(core->buffer().dropped())));
+               o.set("buffered", JValue(double(core->buffered())));
+               o.set("dropped", JValue(double(core->dropped())));
                return CommandResult::good(o.dump());
            }});
     t.add({"health-score", "per-device health score with contributing factors", {}, [core](const std::string&) {
                JValue o = JValue::object();
                o.set("score", JValue(core->last_health().score));
                JValue factors = JValue::object();
-               for (const auto& kv : core->last_health().factors) factors.set(kv.first, JValue(kv.second));
+               const auto health = core->last_health();
+               for (const auto& kv : health.factors) factors.set(kv.first, JValue(kv.second));
                o.set("factors", factors);
                return CommandResult::good(o.dump());
            }});
     t.add({"drain", "drain buffered unsent batches (returns count)", {}, [core](const std::string&) {
-               auto drained = core->buffer().drain();
+               auto drained = core->take_unsent();
                JValue o = JValue::object();
                o.set("batches", JValue(double(drained.size())));
                return CommandResult::good(o.dump());
@@ -170,7 +214,7 @@ TelemetrySpoke::TelemetrySpoke(TelemetryCore* core, Logger* log, const CommandTa
                 std::map<std::string, std::string> tags;
                 if (const JValue* t = (*payload).find("tags"))
                     for (const auto& kv : t->members()) tags[kv.first] = kv.second.as_string();
-                core_->ingest_relayed((*payload).get_string("metric"), (*payload).get_number("value"), (*payload).get_string("unit"), tags);
+                if (core_->ingest_relayed((*payload).get_string("metric"), (*payload).get_number("value"), (*payload).get_string("unit"), tags)) send_unsent();
             }
         }
     });
@@ -196,6 +240,13 @@ void TelemetrySpoke::start()
 void TelemetrySpoke::stop()
 {
     channel_->stop();
+}
+
+/// @brief Hand the unsent batches to istate; they stay buffered while it is away.
+void TelemetrySpoke::send_unsent()
+{
+    if (!channel_->registered()) return;
+    for (const auto& b : core_->take_unsent()) send_batch(b);
 }
 
 /// @brief Queue a telemetry batch to istate.

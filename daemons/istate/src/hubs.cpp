@@ -158,7 +158,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class TypedH
     /// @return True when queued.
     bool forward(const GenericHubMsg& m)
     {
-        return open_ ? (this->push(m), true) : false;
+        return open_ && this->push(m);
     }
     /// @brief Record whether the spoke channel is open.
     /// @param v True when the channel opens.
@@ -1646,8 +1646,7 @@ std::unique_ptr<HubServer> build_hub_server(IstateCore& core, const std::string&
     auto route = [&routes](const std::string& name, auto* impl) {
         routes[name] = [impl](const GenericHubMsg& m) {
             if (!impl->spoke_registered()) return false; // no session to push into
-            impl->push(m);
-            return true;
+            return impl->push(m);
         };
     };
     route("monitord", monitor.get());

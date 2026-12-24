@@ -135,10 +135,24 @@ std::vector<AggWindow> Aggregator::close(uint64_t window_end_mono_ns)
             }
             out.push_back(w);
         }
-        kv.second.clear();
     }
+    current_.clear(); // names too: a metric that is gone must not stay behind
     window_start_ns_ = 0;
     return out;
+}
+
+/// @brief Approximate heap use of a batch.
+/// @param b Batch to weigh.
+static size_t batch_bytes(const MetricBatch& b)
+{
+    constexpr size_t kNode = 48; // map node overhead next to its two strings
+    size_t n = sizeof(MetricBatch);
+    for (const auto& r : b.records)
+    {
+        n += sizeof(MetricRecord) + r.metric.capacity() + r.unit.capacity() + r.agg_fn.capacity();
+        for (const auto& t : r.tags) n += kNode + 2 * sizeof(std::string) + t.first.capacity() + t.second.capacity();
+    }
+    return n;
 }
 
 /// @brief Enqueue a batch, dropping oldest telemetry when full.
@@ -146,24 +160,28 @@ std::vector<AggWindow> Aggregator::close(uint64_t window_end_mono_ns)
 /// @param cls Droppable or protected.
 void RetentionBuffer::push(const MetricBatch& b, Class cls)
 {
-    buf_.push_back(Item{b, cls});
-    // Drop policy: oldest-first, never protected classes (§7.8/§11). Protected
-    // batches may exceed the bound temporarily — they are small and acked by
-    // HQ quickly; telemetry is what the bound exists to shed.
-    while (buf_.size() > max_records_)
+    const size_t n = batch_bytes(b);
+    buf_.push_back(Item{b, cls, n});
+    bytes_ += n;
+    trim();
+}
+
+/// @brief Drop policy: oldest first, never protected classes (§7.8/§11).
+///
+/// Protected batches may exceed the bounds temporarily: they are small and
+/// acked by HQ quickly; telemetry is what the bounds exist to shed.
+void RetentionBuffer::trim()
+{
+    for (auto it = buf_.begin(); it != buf_.end() && (buf_.size() > max_records_ || bytes_ > max_bytes_);)
     {
-        bool dropped_one = false;
-        for (auto it = buf_.begin(); it != buf_.end(); ++it)
+        if (it->cls != Class::Telemetry)
         {
-            if (it->cls == Class::Telemetry)
-            {
-                buf_.erase(it);
-                ++dropped_;
-                dropped_one = true;
-                break;
-            }
+            ++it;
+            continue;
         }
-        if (!dropped_one) break; // only protected remain — never drop them
+        bytes_ -= it->bytes;
+        it = buf_.erase(it);
+        ++dropped_;
     }
 }
 
@@ -172,8 +190,9 @@ void RetentionBuffer::push(const MetricBatch& b, Class cls)
 std::vector<MetricBatch> RetentionBuffer::drain()
 {
     std::vector<MetricBatch> out;
-    for (auto& i : buf_) out.push_back(i.batch);
+    for (auto& i : buf_) out.push_back(std::move(i.batch));
     buf_.clear();
+    bytes_ = 0;
     return out;
 }
 
@@ -217,9 +236,10 @@ std::optional<MetricBatch> BatchShaper::ingest(const std::string& metric, double
     agg_.add(metric, value, mono_ns, tags);
     (void)unit;
     ++total_pending_;
+    if (total_pending_ == 1) window_start_ns_ = mono_ns;
     uint64_t window_end = window_start_ns_ + uint64_t(flush_interval_s_ * 1e9);
     bool full = total_pending_ >= max_records_;
-    bool due = last_flush_ns_ != 0 && mono_ns >= window_end;
+    bool due = mono_ns >= window_end;
     if (!full && !due) return std::nullopt;
     auto records = agg_.close(mono_ns);
     MetricBatch b;
@@ -239,7 +259,6 @@ std::optional<MetricBatch> BatchShaper::ingest(const std::string& metric, double
     b.health = pending_health_;
     b.repro = repro_;
     b.mono_ns = mono_ns;
-    last_flush_ns_ = mono_ns;
     total_pending_ = 0;
     return b;
 }
@@ -269,7 +288,6 @@ std::optional<MetricBatch> BatchShaper::flush(uint64_t now_mono_ns)
     b.repro = repro_;
     b.mono_ns = now_mono_ns;
     total_pending_ = 0;
-    last_flush_ns_ = now_mono_ns;
     return b;
 }
 
@@ -290,22 +308,7 @@ namespace domain
 void RetentionBuffer::set_max_records(size_t n)
 {
     max_records_ = n;
-    // Apply the new bound now: telemetry first, protected classes never.
-    while (buf_.size() > max_records_)
-    {
-        bool dropped_one = false;
-        for (auto it = buf_.begin(); it != buf_.end(); ++it)
-        {
-            if (it->cls == Class::Telemetry)
-            {
-                buf_.erase(it);
-                ++dropped_;
-                dropped_one = true;
-                break;
-            }
-        }
-        if (!dropped_one) break; // only protected entries remain: keep them all
-    }
+    trim();
 }
 
 } // namespace domain

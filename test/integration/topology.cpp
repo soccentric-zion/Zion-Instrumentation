@@ -464,3 +464,38 @@ TEST(Topology, PeerUidIsChecked)
         if (r.message.find("refused a connection to other.sock") != std::string::npos) logged = true;
     EXPECT_TRUE(logged);
 }
+
+/// @brief Batches made while istate is away stay in telemetry and are handed over when it returns.
+TEST(Topology, TelemetryKeepsBatchesUntilTheHubIsBack)
+{
+    Topology t;
+    t.server->Shutdown();
+    t.server->Wait();
+    t.server.reset();
+    t.services.clear();
+    t.start_telemetry();
+    for (int i = 0; i < 450; ++i) t.tel_core->ingest_relayed("cpu", i, "", {});
+    t.tel->send_unsent();
+    EXPECT_EQ(t.tel_core->buffered(), 2u);
+
+    t.server = build_hub_server(*t.core, t.run_dir, &t.services);
+    ASSERT_TRUE(wait_for([&] { return t.tel->registered(); }, 15000));
+    t.tel->send_unsent();
+    EXPECT_EQ(t.tel_core->buffered(), 0u);
+    EXPECT_EQ(t.tel_core->dropped(), 0u);
+}
+
+/// @brief A spoke whose hub never comes back does not grow without limit.
+TEST(Topology, ASpokeQueueIsBounded)
+{
+    Topology t;
+    using ChannelT = transport::SpokeChannel<telemetry::TelemetryHub, telemetry::TelemetrySpokeFrame, telemetry::TelemetryHubFrame>;
+    ChannelT::Options o;
+    o.target = t.target("nobody-listens");
+    o.daemon = "telemetry";
+    ChannelT ch(o, t.log);
+    for (int i = 0; i < 20000; ++i) ch.send_status_json(std::string(1024, 'x'));
+    EXPECT_LE(ch.queued_bytes(), 4u * 1024 * 1024);
+    EXPECT_GT(ch.queued_bytes(), 3u * 1024 * 1024);
+    EXPECT_GT(ch.dropped(), 15000u);
+}

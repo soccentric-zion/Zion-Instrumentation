@@ -24,7 +24,7 @@
 #include <gtest/gtest.h>
 
 #include "instr/common/timestamps.h"
-#include "instr/telemetry/domain.h"
+#include "instr/telemetry/daemon.h"
 
 using namespace instr;
 using namespace instr::telemetry;
@@ -143,4 +143,53 @@ TEST(TelemetryRepro, MetadataOnEveryRecord)
     EXPECT_EQ(b->repro.firmware_version, "9.9.9");
     EXPECT_EQ(b->repro.config_schema_version, "3");
     EXPECT_EQ(b->repro.hardware_revision, "rev-c");
+}
+
+/// @brief A batch that fills up by count is kept for sending, like one closed by the timer.
+TEST(TelemetryCoreBuffer, FullAndTimedBatchesAreBothUnsent)
+{
+    ManualTimeSource ts;
+    telemetry::TelemetryCore core(ts);
+    for (int i = 0; i < 199; ++i) EXPECT_FALSE(core.ingest_relayed("cpu", i, "", {}));
+    EXPECT_TRUE(core.ingest_relayed("cpu", 199, "", {}));
+    core.ingest_relayed("cpu", 1, "", {});
+    EXPECT_TRUE(core.flush().has_value());
+    EXPECT_FALSE(core.flush().has_value());
+    EXPECT_EQ(core.buffered(), 2u);
+    EXPECT_EQ(core.take_unsent().size(), 2u);
+    EXPECT_EQ(core.buffered(), 0u);
+}
+
+/// @brief Without a hub the oldest batches go, by count and by memory.
+TEST(TelemetryCoreBuffer, UnsentBatchesAreBounded)
+{
+    ManualTimeSource ts;
+    telemetry::TelemetryCore core(ts);
+    const std::map<std::string, std::string> tags = {{"k", std::string(1000, 'x')}};
+    for (int i = 0; i < 200 * 300; ++i) core.ingest_relayed(std::string(200, 'm') + std::to_string(i % 200), i, "u", tags);
+    EXPECT_LE(core.buffered(), 50u);
+    EXPECT_LE(core.buffered_bytes(), 16u * 1024 * 1024);
+    EXPECT_EQ(core.buffered() + core.dropped(), 300u);
+}
+
+/// @brief Oversized samples from other processes are refused.
+TEST(TelemetryCoreBuffer, OversizedSamplesAreRefused)
+{
+    ManualTimeSource ts;
+    telemetry::TelemetryCore core(ts);
+    core.ingest_relayed(std::string(257, 'm'), 1, "", {});
+    core.ingest_relayed("m", 1, "", {{"k", std::string(2000, 'x')}});
+    core.ingest_relayed("", 1, "", {});
+    EXPECT_FALSE(core.flush().has_value());
+}
+
+/// @brief Later windows are as long as the first: samples are not sent one by one.
+TEST(TelemetryBatchShaper, EveryWindowLastsTheInterval)
+{
+    BatchShaper shaper(1000, 30.0);
+    const uint64_t s = 1'000'000'000ull;
+    int batches = 0;
+    for (uint64_t t = 100; t < 400; ++t) batches += shaper.ingest("m", 1, "", t * s, {}).has_value();
+    EXPECT_GE(batches, 9);
+    EXPECT_LE(batches, 10);
 }

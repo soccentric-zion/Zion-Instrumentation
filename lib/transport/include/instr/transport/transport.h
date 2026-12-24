@@ -35,6 +35,7 @@
  */
 
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -105,7 +106,8 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
         uint32_t proto_version = kProtoSchemaVersion; ///< Proto schema version to advertise.
         std::vector<std::string> capabilities; ///< Capabilities advertised at registration.
         double backoff_base_s = 1.0; ///< Reconnect backoff base.
-        double backoff_max_s = 30.0; ///< Reconnect backoff cap.
+        double backoff_max_s = 5.0; ///< Reconnect backoff cap; the hub is local, so short.
+        size_t max_queue_bytes = 4 * 1024 * 1024; ///< Outbound frames kept while istate is away or slow; the oldest go first.
     };
 
     /// @brief Construct a channel with @p opts logging to @p log.
@@ -161,6 +163,7 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
         {
             std::lock_guard<std::mutex> lk(mu_);
             queue_.clear();
+            queued_bytes_ = 0;
         }
         cv_.notify_all();
         if (thread_.joinable()) thread_.join();
@@ -178,9 +181,18 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
     {
         SpokeFrame f;
         fill(f);
+        push(std::move(f));
+    }
+    /// @brief Frames discarded because the outbound queue was full.
+    uint64_t dropped() const
+    {
+        return dropped_;
+    }
+    /// @brief Size of the frames waiting to be written.
+    size_t queued_bytes()
+    {
         std::lock_guard<std::mutex> lk(mu_);
-        queue_.push_back(std::move(f));
-        cv_.notify_one();
+        return queued_bytes_;
     }
 
     /// @brief Queue an ack frame.
@@ -213,6 +225,32 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
     }
 
   private:
+    /// @brief What a queued frame counts for: its content plus the message object.
+    /// @param f Frame to weigh.
+    static size_t cost(const SpokeFrame& f)
+    {
+        return f.ByteSizeLong() + sizeof(SpokeFrame);
+    }
+    /// @brief Append a frame, discarding the oldest ones past the limit.
+    /// @param f Frame to queue.
+    void push(SpokeFrame f)
+    {
+        bool first_drop = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            queued_bytes_ += cost(f);
+            queue_.push_back(std::move(f));
+            while (queued_bytes_ > opts_.max_queue_bytes && queue_.size() > 1)
+            {
+                queued_bytes_ -= std::min(queued_bytes_, cost(queue_.front()));
+                queue_.pop_front();
+                first_drop = dropped_++ % 1000 == 0 || first_drop;
+            }
+        }
+        cv_.notify_one();
+        if (first_drop) log_.warning(opts_.daemon, "istate is not taking frames; dropped " + std::to_string(dropped_.load()) + " so far");
+    }
+
     /// @brief Reconnect loop: session attempts with jittered backoff between them.
     void run_loop()
     {
@@ -300,6 +338,7 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
                     if (queue_.empty()) continue;
                     f = std::move(queue_.front());
                     queue_.pop_front();
+                    queued_bytes_ -= std::min(queued_bytes_, cost(f));
                 }
                 if (!rw->Write(f))
                 {
@@ -336,11 +375,7 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
                 ca->set_revision(hf.config().revision());
                 ca->set_applied(reason.empty());
                 ca->set_reason(reason);
-                {
-                    std::lock_guard<std::mutex> lk(mu_);
-                    queue_.push_back(std::move(ack));
-                }
-                cv_.notify_one();
+                push(std::move(ack));
             }
             if (hub_handler_) hub_handler_(hf);
             // Built-in liveness: a command op "liveness-ping" must be answered even
@@ -356,9 +391,7 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
                 }
                 SpokeFrame pong;
                 pong.mutable_pong()->set_nonce(nonce);
-                std::lock_guard<std::mutex> lk(mu_);
-                queue_.push_back(std::move(pong));
-                cv_.notify_one();
+                push(std::move(pong));
             }
         }
         stream_ok = false;
@@ -376,6 +409,8 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
     std::mutex mu_; ///< Guards the outbound queue.
     std::condition_variable cv_; ///< Signals queue producers/consumers.
     std::deque<SpokeFrame> queue_; ///< Outbound frames awaiting the writer.
+    size_t queued_bytes_ = 0; ///< Cost of queue_.
+    std::atomic<uint64_t> dropped_{0}; ///< Frames discarded because the queue was full.
     std::atomic<bool> running_{false}; ///< Lifecycle flag.
     std::atomic<bool> registered_{false}; ///< True between accepted registration and session end.
     ConfigHandler config_handler_; ///< Config-delivery callback.
@@ -464,7 +499,16 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
             if (on_register_) on_register_(*req, false);
             return grpc::Status::OK;
         }
-        registered_ = true;
+        // A spoke that comes back before its old stream was seen to end: whoever
+        // waits for an answer on that stream is told now.
+        if (registered_ && on_session_end_) on_session_end_();
+        {
+            // A new session: what was queued for the previous one is stale.
+            std::lock_guard<std::mutex> lk(mu_);
+            ++session_;
+            out_.clear();
+            registered_ = true;
+        }
         if (on_register_) on_register_(*req, true);
         reply->set_accepted(true);
         reply->set_proto_schema_version(kProtoSchemaVersion);
@@ -478,8 +522,13 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     grpc::Status Channel(grpc::ServerContext*, grpc::ServerReaderWriter<HubFrame, SpokeFrame>* stream) override
     {
         // Reader (this thread) + writer thread.
+        uint64_t mine;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            mine = session_;
+        }
         std::atomic<bool> open{true};
-        std::thread writer([this, stream, &open] {
+        std::thread writer([this, stream, &open, mine] {
             while (open.load())
             {
                 GenericHubMsg m;
@@ -487,6 +536,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
                 {
                     std::unique_lock<std::mutex> lk(mu_);
                     cv_.wait_for(lk, std::chrono::milliseconds(100), [this] { return !out_.empty(); });
+                    if (session_ != mine) return; // the spoke has registered again
                     if (!out_.empty())
                     {
                         m = std::move(out_.front());
@@ -512,18 +562,27 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
         open = false;
         cv_.notify_all();
         writer.join();
-        registered_ = false;
+        {
+            // The end of an old session says nothing about a newer one.
+            std::lock_guard<std::mutex> lk(mu_);
+            if (session_ != mine) return grpc::Status::OK;
+            registered_ = false;
+            out_.clear();
+        }
         if (on_session_end_) on_session_end_();
         return grpc::Status::OK;
     }
 
     /// @brief Queue a hub message for the spoke.
     /// @param m Hub message to queue.
-    void push(const GenericHubMsg& m)
+    /// @return False when the spoke has fallen too far behind to take more.
+    bool push(const GenericHubMsg& m)
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (out_.size() >= kMaxOutbound) return false;
         out_.push_back(m);
         cv_.notify_one();
+        return true;
     }
     /// @brief True while the spoke is registered on this hub.
     bool spoke_registered() const
@@ -552,6 +611,8 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     FrameOut outbound_; ///< Outbound frame source.
     std::mutex mu_; ///< Guards the outbound queue.
     std::condition_variable cv_; ///< Signals queue producers/consumers.
+    static constexpr size_t kMaxOutbound = 4096; ///< Messages kept for a spoke that does not read.
+    uint64_t session_ = 0; ///< Counts registrations.
     std::deque<GenericHubMsg> out_; ///< Outbound messages awaiting the writer.
     std::atomic<bool> registered_{false}; ///< Current registration state.
     std::atomic<bool> refused_{false}; ///< Latched on a proto-version refusal.

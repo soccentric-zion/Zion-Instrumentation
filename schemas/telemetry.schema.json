@@ -28,7 +28,8 @@
     },
     "batch_max_records": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 5000
     },
     "aggregation_window_s": {
       "type": "number",
@@ -37,6 +38,7 @@
     "retention_batches": {
       "type": "integer",
       "minimum": 0,
+      "maximum": 1000,
       "description": "Bounded local retention of unsent data; oldest dropped first (\u00a77.8)."
     },
     "health_inputs": {

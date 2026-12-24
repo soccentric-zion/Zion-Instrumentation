@@ -74,8 +74,8 @@ int main(int argc, char** argv)
     // §7.8: "at a configured interval sends it to HQ". Without a timer the
     // batch only leaves when an operator types `telemetry_ctrl flush`.
     instr::PeriodicWorker flusher("telemetry-flush", core.config().interval, [&] {
-        auto batch = core.shaper().flush(core.clock().mono_ns());
-        if (batch) spoke.send_batch(*batch);
+        core.flush();
+        spoke.send_unsent();
     });
     core.set_config_listener([&](const instr::telemetry::TelemetryCore::Config& c) { flusher.set_interval_s(c.enabled ? c.interval : 0.0); });
     flusher.start();

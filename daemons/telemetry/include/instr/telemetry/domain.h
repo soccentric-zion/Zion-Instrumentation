@@ -181,7 +181,8 @@ class RetentionBuffer
   public:
     /// @brief Construct a buffer with a record bound.
     /// @param max_records Record bound.
-    RetentionBuffer(size_t max_records) : max_records_(max_records)
+    /// @param max_bytes Bound on the approximate memory held, whatever the record bound allows.
+    RetentionBuffer(size_t max_records, size_t max_bytes = 16 * 1024 * 1024) : max_records_(max_records), max_bytes_(max_bytes)
     {
     }
     /// @brief Retention class of a batch.
@@ -220,15 +221,26 @@ class RetentionBuffer
         return buf_.size();
     }
 
+    /// @brief Approximate memory held.
+    size_t bytes() const
+    {
+        return bytes_;
+    }
+
   private:
+    /// @brief Drop the oldest telemetry until both bounds hold.
+    void trim();
     /// @brief One retained batch with its class.
     struct Item
     {
         MetricBatch batch;    ///< The batch.
         Class cls;            ///< Droppable or protected.
+        size_t bytes;         ///< Approximate memory it takes.
     };
     std::deque<Item> buf_;          ///< Retained batches, oldest first.
     size_t max_records_;           ///< Record bound.
+    size_t max_bytes_;             ///< Memory bound.
+    size_t bytes_ = 0;             ///< Approximate memory held.
     uint64_t dropped_ = 0;         ///< Dropped telemetry counter.
 };
 
@@ -322,7 +334,6 @@ class BatchShaper
     Aggregator agg_;                   ///< Window aggregation.
     size_t max_records_;               ///< Record bound per batch.
     double flush_interval_s_;          ///< Flush cadence.
-    uint64_t last_flush_ns_ = 0;       ///< Last flush time.
     uint64_t window_start_ns_ = 0;     ///< Open-window start.
     size_t total_pending_ = 0;         ///< Samples awaiting aggregation.
     HealthScoreValue pending_health_;  ///< Health attached to the next batch.
