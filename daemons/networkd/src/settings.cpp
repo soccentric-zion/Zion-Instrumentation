@@ -52,7 +52,7 @@ namespace
 /// @param v Object holding the list, may be null.
 /// @param key Member name.
 /// @return The elements.
-std::vector<std::string> strings(const JValue* v, const std::string& key)
+std::vector<std::string> strings(const JValue* v, const char* key)
 {
     std::vector<std::string> out;
     const JValue* list = v ? v->find(key) : nullptr;
@@ -64,8 +64,8 @@ std::vector<std::string> strings(const JValue* v, const std::string& key)
 /// @brief Elements of a list member.
 /// @param v Object holding the list, may be null.
 /// @param key Member name.
-/// @return The elements; empty when absent.
-const std::vector<JValue>& items(const JValue* v, const std::string& key)
+/// @return The elements, owned by @p v; empty when absent.
+const std::vector<JValue>& items(const JValue* v, const char* key)
 {
     static const std::vector<JValue> none;
     const JValue* list = v ? v->find(key) : nullptr;
