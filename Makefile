@@ -12,7 +12,9 @@ BUILD_DIR    := build-$(PRESET)
 # set), so a stock host needs only make + Docker and no sudo.
 # BUILD_IN_DOCKER=0 runs the same commands with the host toolchain.
 BUILD_IN_DOCKER ?= 1
-DOCKER_IMAGE ?= zion-instrumentation-build
+# Tagged by the Dockerfile's content, so a changed package set gets a new image.
+DOCKER_IMAGE ?= zion-instrumentation-build:$(shell sha256sum docker/Dockerfile | cut -c1-12)
+JOBS         ?= $(shell nproc)
 DOCKER_TTY   := $(shell [ -t 0 ] && echo -t)
 ifeq ($(BUILD_IN_DOCKER),1)
 RUN       := docker run --rm -i $(DOCKER_TTY) -u $(shell id -u):$(shell id -g) -e HOME=/tmp \
@@ -39,9 +41,10 @@ help:
 
 build: $(IMAGE_DEP)
 	$(RUN) cmake --preset $(PRESET)
-	$(RUN) cmake --build --preset $(PRESET) -j"$$(nproc)"
+	$(RUN) cmake --build --preset $(PRESET) -j$(JOBS)
 
 test: build
+	tools/ci/check_agent_proto.sh
 	$(RUN) ctest --preset $(PRESET) --output-on-failure
 
 check-format: $(IMAGE_DEP)
