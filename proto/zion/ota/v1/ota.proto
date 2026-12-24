@@ -43,7 +43,7 @@ enum Slot { SLOT_UNSPECIFIED = 0; SLOT_A = 1; SLOT_B = 2; }
 enum SlotHealth {
   SLOT_HEALTH_UNKNOWN = 0;
   SLOT_HEALTH_CONFIRMED = 1;    // confirmed=true
-  SLOT_HEALTH_TRIAL = 2;        // booted, awaiting operator confirmation
+  SLOT_HEALTH_TRIAL = 2;        // booted, awaiting automatic or operator confirmation
   SLOT_HEALTH_PENDING_BOOT = 3; // installed, not yet booted
   SLOT_HEALTH_FAILED = 4;       // rolled back from this slot
 }
@@ -64,7 +64,7 @@ message GetInfoResponse {
 }
 
 message Partition {
-  string label = 1;        // boot, rootfs-a, rootfs-b, home
+  string label = 1;        // boot, rootfs-a, rootfs-b, pst, home
   string device = 2;       // /dev/mmcblk1p2 (informational)
   string mountpoint = 3;
   string fstype = 4;
@@ -98,6 +98,7 @@ message GetLayoutResponse {
   string target_blocked_reason = 7; // e.g. "slot is in trial: confirm or roll back first"
   uint64 staging_free_bytes = 8;
   InstallPhase install_phase = 9;   // current phase (IDLE when nothing is happening)
+  Partition pst = 10;               // persistent state (/pst); empty device on images without it
 }
 
 message UploadHeader {

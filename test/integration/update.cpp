@@ -312,7 +312,27 @@ TEST(RealAgentUpdate, OrderedByHq)
     s.power_cycle();
     ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases() << s.last_detail();
     EXPECT_EQ(s.order(device.package("3.0.0", 5000), "3.0.0", "c2").code, Errc::Busy);
-    ASSERT_TRUE(s.action("confirm").ok());
+    device.health("PASS"); // the agent confirms by itself
     ASSERT_TRUE(wait_until([&] { return s.phases() == "12345"; })) << s.phases() << s.last_detail();
     EXPECT_EQ(s.reports.back().running_version, "2.0.0");
+}
+
+/// @brief The new system fails its health check: the real agent goes back, and that is what HQ hears.
+TEST(RealAgentUpdate, UnhealthySystemIsRolledBack)
+{
+    if (!RealAgent::binary()) GTEST_SKIP() << "ZION_OTA_AGENT does not name a zion-ota-agent binary";
+    RealAgent device;
+    UpdateStack s(device.target());
+    ASSERT_TRUE(s.order(device.package("2.0.0", 300000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; })) << s.phases() << s.last_detail();
+    device.reboot_into("b", "trial", "2.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases() << s.last_detail();
+    EXPECT_FALSE(wait_until([&] { return ::access(device.at("root/boot/slot_b").c_str(), F_OK) != 0; }, 2000)); // no verdict, no decision
+    device.health("FAIL");
+    ASSERT_TRUE(wait_until([&] { return ::access(device.at("root/boot/slot_b").c_str(), F_OK) != 0; })); // slot A is next
+    device.reboot_into("a", "confirmed", "1.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "12347"; })) << s.phases() << s.last_detail();
+    EXPECT_EQ(s.reports.back().running_version, "1.0.0");
 }

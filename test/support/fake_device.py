@@ -8,12 +8,14 @@
 """
 import argparse
 import os
+import shutil
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 
@@ -25,15 +27,15 @@ def put(root, rel, text=""):
 
 def make_root(a):
     root = Path(a.dir)
-    for label, dev, mib in (("boot", "sda1", 512), ("rootfs-a", "sda2", 2048), ("rootfs-b", "sda3", 2048), ("home", "sda4", 8192)):
+    for label, dev, mib in (("boot", "sda1", 512), ("rootfs-a", "sda2", 2048), ("rootfs-b", "sda3", 2048), ("pst", "sda4", 2048), ("home", "sda5", 8192)):
         put(root, f"dev/{dev}")
         put(root, f"sys/class/block/{dev}/size", f"{mib * 2048}\n")
-        link = root / "dev/disk/by-label" / label
+        link = root / "dev/disk/by-partlabel" / label
         link.parent.mkdir(parents=True, exist_ok=True)
         link.unlink(missing_ok=True)
         link.symlink_to(f"../../{dev}")
     run = "sda2" if a.slot == "a" else "sda3"
-    put(root, "proc/self/mountinfo", f"1 0 8:2 / / rw - ext4 /dev/{run} rw\n2 1 8:1 / /boot rw - vfat /dev/sda1 rw\n3 1 8:4 / /home rw - ext4 /dev/sda4 rw\n")
+    put(root, "proc/self/mountinfo", f"1 0 8:2 / / rw - ext4 /dev/{run} rw\n2 1 8:1 / /boot rw - vfat /dev/sda1 rw\n3 1 8:4 / /pst rw - ext4 /dev/sda4 rw\n4 1 8:5 / /home rw - ext4 /dev/sda5 rw\n")
     put(root, "etc/hostname", "zion-test\n")
     put(root, "etc/os-release", f'PRETTY_NAME="Zion OS {a.version}"\nVERSION_ID="{a.version}"\n')
     put(root, "etc/machine-id", "0123456789abcdef0123456789abcdef\n")
@@ -42,7 +44,11 @@ def make_root(a):
     put(root, "proc/uptime", "42.00 90.00\n")
     put(root, "boot/Image", "OLDKERNEL")
     put(root, "boot/system.dtb", "OLDDTB")
-    (root / "home").mkdir(exist_ok=True)
+    for d in ("home", "pst"):
+        (root / d).mkdir(exist_ok=True)
+    # a new boot: fresh boot id, empty /run
+    put(root, "proc/sys/kernel/random/boot_id", f"{uuid.uuid4()}\n")
+    shutil.rmtree(root / "run", ignore_errors=True)
     for m in ("slot_b", "upgrade_pending", "boot_state", "boot_ok"):
         (root / "boot" / m).unlink(missing_ok=True)
     if a.slot == "b":

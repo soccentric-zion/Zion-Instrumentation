@@ -141,13 +141,14 @@ struct UpdateStack
         q.version = version;
         q.sha256 = instr::crypto::sha256(data).hex();
         q.size_bytes = data.size();
-        q.path = download();
+        q.path = download(command);
         (void)fs.write(q.path, data);
         return core->ops().apply_update(q);
     }
-    std::string download() const
+    /// @brief The file of one order. A refused order must not touch the file of the running one.
+    std::string download(const std::string& command = "c1") const
     {
-        return dir.path + "/download.swu";
+        return dir.path + "/" + command + ".swu";
     }
     void halt()
     {
@@ -287,7 +288,7 @@ struct RealAgent
     }
     void start()
     {
-        agent = spawn({binary(), "--socket", at("a.sock"), "--root", at("root"), "--group", "no-such-group", "--no-commands", "--swupdate-client", script, "--swupdate-ctrl", at("ctrl"), "--swupdate-progress", at("prog")});
+        agent = spawn({binary(), "--socket", at("a.sock"), "--root", at("root"), "--group", "no-such-group", "--no-commands", "--auto-confirm", "--auto-confirm-times", "1,1,1e9", "--swupdate-client", script, "--swupdate-ctrl", at("ctrl"), "--swupdate-progress", at("prog")});
         wait_until([this] { return ::access(at("a.sock").c_str(), F_OK) == 0; });
     }
     /// @brief The device comes up again in a slot.
@@ -299,6 +300,13 @@ struct RealAgent
         start();
     }
     /// @brief A signed package.
+    /// @brief What zion-healthcheck found: "PASS" or "FAIL".
+    void health(const std::string& verdict)
+    {
+        instr::NativeFileSystem fs;
+        fs.mkdirs(at("root/run/zion"));
+        (void)fs.write(at("root/run/zion/health"), verdict + "\n");
+    }
     std::string package(const std::string& version, size_t size, bool sign = true)
     {
         std::vector<std::string> cmd{"python3", script, "package", at("p.swu"), version, at("key.pem"), "--size", std::to_string(size)};
