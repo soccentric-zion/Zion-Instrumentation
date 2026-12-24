@@ -106,12 +106,15 @@ TEST_F(Transfer, DownloadsPrivatelyAndReportsProgress)
     EXPECT_FALSE(exists(dir + "/out.part"));
 }
 
-/// @brief 300 kB at 200 kB/s cannot take less than a second.
+/// @brief 300 kB at 100 kB/s: 3 s, less what libcurl lets through before it holds back.
+///
+/// That is a matter of buffers, not of the rate: usually 70 kB, 180 kB seen once
+/// on a busy machine. Without the limit the download takes milliseconds.
 TEST_F(Transfer, KeepsToTheSpeedLimit)
 {
     TransferOptions o;
     o.ca_pem = ca.pem();
-    o.max_download_bytes_per_s = 200000;
+    o.max_download_bytes_per_s = 100000;
     const auto start = std::chrono::steady_clock::now();
     const Error e = HttpTransfer(o).download(request());
     ASSERT_TRUE(e.ok()) << e.str();
