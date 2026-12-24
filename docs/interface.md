@@ -167,7 +167,7 @@ Messages: `HealthScore`, `TelemetryRecord`, `TelemetryBatch`, `TelemetrySpokeFra
 - `istate.schema.json` — istate configuration (REQ \u00a77.1)
 - `logmanager.schema.json` — logmanager configuration (REQ \u00a77.7)
 - `monitord.schema.json` — monitord configuration (REQ \u00a77.3)
-- `networkd.schema.json` — networkd configuration (REQ \u00a77.2)
+- `networkd.schema.json` — networkd configuration (REQ §7.2)
 - `ota.schema.json` — ota configuration (REQ \u00a77.9)
 - `resource-profile.schema.json` — Resource profile: sampling, retention, budgets by platform class (REQ §5.1)
 - `telemetry.schema.json` — telemetry configuration (REQ \u00a77.8)
