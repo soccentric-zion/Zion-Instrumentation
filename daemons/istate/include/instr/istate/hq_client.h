@@ -50,6 +50,7 @@ class HqClient final : public HqCommandContext
         TransferOptions transfer;            ///< Download and upload settings; the pairing CA is added.
         std::string system_ca_file = "/etc/ssl/certs/ca-certificates.crt";   ///< Trusted when pairing gave no CA.
         std::string os_release = "/etc/os-release";   ///< Where the OS version is read.
+        double daemon_wait_s = 60;           ///< How long a command waits for the daemon it needs, for example after a restart.
         double upload_url_timeout_s = 600;   ///< How long to wait for HQ's upload address.
     };
     /// @brief Bind the client and register it with the core.
@@ -105,6 +106,7 @@ class HqClient final : public HqCommandContext
 
     zionhq::agent::DeviceIdentity identity() const;
     HttpTransfer transfer() const;
+    Error wait_for_daemon(const std::string& daemon) const;
     CommandOutcome take_backup(const zionhq::agent::Command& cmd);
     CommandOutcome restore(const zionhq::agent::Command& cmd);
     CommandOutcome apply_update(const zionhq::agent::Command& cmd);

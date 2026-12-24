@@ -216,6 +216,10 @@ class Orchestrator
     /// @brief True when any spoke is Degraded or Hung.
     /// @return All managed spokes.
     bool degraded() const;
+    /// @brief Can a daemon take commands?
+    /// @param daemon Its name.
+    /// @return True while it is registered.
+    bool connected(const std::string& daemon) const;
     /// @brief Names of the spokes that make degraded() true.
     /// @return The names.
     std::vector<std::string> degraded_units() const;

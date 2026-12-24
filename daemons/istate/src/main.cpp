@@ -145,9 +145,6 @@ int main(int argc, char** argv)
     instr::istate::HqClient hq(core, hq_opts);
 
     core.boot(defaults);
-    // Last in the startup order, never a precondition (§7.1).
-    hq.start();
-
     std::vector<std::unique_ptr<grpc::Service>> services;
     auto server = instr::istate::build_hub_server(core, run_dir, &services);
     if (!server)
@@ -155,6 +152,9 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "istate: gRPC server failed to start\n");
         return 1;
     }
+
+    // Last in the startup order, never a precondition (§7.1).
+    hq.start();
 
     instr::sd_notify_ready();
 

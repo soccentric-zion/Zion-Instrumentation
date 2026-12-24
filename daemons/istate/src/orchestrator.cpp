@@ -377,6 +377,14 @@ std::vector<std::string> Orchestrator::degraded_units() const
     return out;
 }
 
+/// @copydoc connected
+bool Orchestrator::connected(const std::string& daemon) const
+{
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    auto it = spokes_.find(daemon);
+    return it != spokes_.end() && (it->second.state == SpokeState::Ready || it->second.state == SpokeState::Degraded);
+}
+
 /// @brief Render the fleet status as JSON.
 /// @return The fleet status as JSON.
 std::string Orchestrator::status_json() const

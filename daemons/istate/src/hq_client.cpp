@@ -283,12 +283,27 @@ void HqClient::finish(const std::string& command_id, const CommandOutcome& outco
 
 // ---------------- HQ's commands ----------------
 
+/// @brief A command resumed after a restart comes before the daemons do.
+/// @param daemon The daemon it needs.
+/// @return ok() once connected.
+Error HqClient::wait_for_daemon(const std::string& daemon) const
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(opts_.daemon_wait_s);
+    while (!core_.orchestrator().connected(daemon))
+    {
+        if (stopping() || std::chrono::steady_clock::now() >= until) return Error::make(Errc::Unavailable, "the " + daemon + " daemon is not connected", "HQ command");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return Error::none();
+}
+
 /// @brief Make a backup and upload it.
 /// @param cmd The command.
 /// @return Its result.
 CommandOutcome HqClient::take_backup(const agent::Command& cmd)
 {
     if (!plain_name(cmd.command_id())) return CommandOutcome::failure("bad command_id");
+    if (const Error e = wait_for_daemon("backup"); !e.ok()) return CommandOutcome::failure(e.message);
     core_.filesystem().mkdirs(transfer_dir());
     const std::string path = transfer_dir() + "/backup-" + cmd.command_id();
     auto made = core_.ops().take_backup(path);
@@ -308,6 +323,7 @@ CommandOutcome HqClient::restore(const agent::Command& cmd)
     req.dest = transfer_dir() + "/restore-" + cmd.command_id();
     req.max_bytes = kMaxBackupBytes; // HQ states neither size nor digest; the archive is authenticated itself
     Error e = download(req, {});
+    if (e.ok()) e = wait_for_daemon("backup");
     if (e.ok()) e = core_.ops().restore(req.dest);
     core_.filesystem().remove(req.dest, false);
     if (!stopping()) core_.filesystem().remove(req.dest + ".part", false);
@@ -332,7 +348,8 @@ CommandOutcome HqClient::apply_update(const agent::Command& cmd)
     req.sha256 = u.checksum_sha256();
     req.size_bytes = u.size_bytes();
     req.path = transfer_dir() + "/update-" + cmd.command_id();
-    Error e = core_.ops().can_update(req);
+    Error e = wait_for_daemon("ota");
+    if (e.ok()) e = core_.ops().can_update(req);
     if (!e.ok()) return CommandOutcome::failure(e.message);
     DownloadRequest get;
     get.url = u.artifact_download_url();
@@ -355,6 +372,7 @@ CommandOutcome HqClient::apply_update(const agent::Command& cmd)
         if (percent >= told + 10 && percent < 100) report(told = percent / 10 * 10);
         return true;
     });
+    if (e.ok()) e = wait_for_daemon("ota");
     if (e.ok()) e = core_.ops().apply_update(req);
     if (e.ok()) return CommandOutcome::success();
     if (!stopping())

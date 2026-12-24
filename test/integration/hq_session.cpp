@@ -301,8 +301,6 @@ TEST_F(HqFixture, BackupAndRestoreOrderedByHq)
     backup::BackupCore backups(fs, dir + "/pst/backup", ts);
     CommandTable table = backup::build_backup_table(&backups);
     backup::BackupSpoke spoke(&backups, &log, &table, transport::uds_target(dir + "/run/backup.sock"), "test");
-    spoke.start();
-    ASSERT_TRUE(wait_for([&] { return spoke.config_revision() > 0; }));
     const auto set = [&](const char* v) { ASSERT_TRUE(core->config_service().set("ota", std::string("min_version: ") + v + "\n", Origin::Local, false).ok); };
     const auto mark = [&] { return core->config_service().get("ota")->get_string("min_version"); };
     set("1.2.3");
@@ -314,6 +312,9 @@ TEST_F(HqFixture, BackupAndRestoreOrderedByHq)
     auto take = command("take-1");
     take.mutable_command()->mutable_take_backup_now();
     hq.send(take);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the daemon comes up after the command
+    EXPECT_TRUE(acks("take-1").empty());
+    spoke.start();
     ASSERT_TRUE(wait_for([&] { return acks("take-1").size() == 1; }));
     ASSERT_TRUE(acks("take-1")[0].success()) << acks("take-1")[0].error();
     const std::string archive = storage.get("/bucket/backup?sig=1");
