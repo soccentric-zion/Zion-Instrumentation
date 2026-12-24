@@ -86,7 +86,7 @@ int main(int argc, char** argv)
     instr::SystemTimeSource ts;
     instr::Logger log(sink, ts);
 
-    std::string root = args.root.empty() ? "/" : args.root;
+    const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     std::string run_dir = root + "/run/instrumentation";
     instr::NativeFileSystem fs;
     fs.mkdirs(run_dir);

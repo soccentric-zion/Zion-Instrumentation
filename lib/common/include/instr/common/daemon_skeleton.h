@@ -42,7 +42,10 @@ struct DaemonArgs
     std::string name; ///< Daemon identity (from argv or the caller).
     std::string socket_override; ///< --socket PATH (ctrl socket override).
     std::string hub_socket; ///< --hub PATH: istate registration socket.
-    std::string root; ///< --root PATH: relocate /pst and /run for tests.
+    ///< --root PATH: relocate /pst and /run for tests. A path prefix without a
+    /// trailing slash, so root + "/run" is always well formed; "" is the real
+    /// root. "/" would yield "//run", and gRPC rejects "unix://run/..." targets.
+    std::string root;
     ///< --platform native|simulated (or INSTR_PLATFORM). The simulated platform
     /// must be able to run the entire suite on a build host with no hardware
     /// (REQ §5), which means the daemons themselves have to be able to select

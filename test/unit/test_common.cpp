@@ -36,6 +36,7 @@
 #include "instr/common/command_table.h"
 #include "instr/common/config.h"
 #include "instr/common/crypto.h"
+#include "instr/common/daemon_skeleton.h"
 #include "instr/common/log.h"
 #include "instr/common/rate_limiter.h"
 #include "instr/common/spool.h"
@@ -653,6 +654,30 @@ TEST(Backoff, JitterStaysInBounds)
     EXPECT_NEAR(b.next(), 8.0, 0.001); // 1 - 0.2
     b.set_rng([] { return 1.0; });
     EXPECT_NEAR(b.next(), 24.0, 0.001); // 2 * (1 + 0.2)
+}
+
+/// @brief The delay stays at the cap however long the outage lasts.
+TEST(Backoff, NeverCollapsesDuringALongOutage)
+{
+    JitteredBackoff b(2.0, 60.0, 0.0);
+    for (int i = 0; i < 10; ++i) (void)b.next();
+    for (int i = 0; i < 200; ++i) ASSERT_DOUBLE_EQ(b.next(), 60.0) << "attempt " << i;
+}
+
+// ---------------- daemon arguments ----------------
+
+/// @brief Every spelling of the root yields single-slash paths; "//run" is not a valid gRPC unix target.
+TEST(DaemonArgs, RootIsAPrefixWithoutATrailingSlash)
+{
+    auto root_of = [](std::vector<std::string> argv) {
+        std::vector<char*> raw;
+        for (auto& a : argv) raw.push_back(a.data());
+        return parse_daemon_args(int(raw.size()), raw.data(), "monitord").root;
+    };
+    EXPECT_EQ(root_of({"monitord"}) + "/run", "/run");
+    EXPECT_EQ(root_of({"monitord", "--root", "/"}) + "/run", "/run");
+    EXPECT_EQ(root_of({"monitord", "--root", "/tmp/dev/"}) + "/run", "/tmp/dev/run");
+    EXPECT_EQ(root_of({"monitord", "--root", "/tmp/dev"}) + "/run", "/tmp/dev/run");
 }
 
 // ---------------- command table (§3.2) ----------------

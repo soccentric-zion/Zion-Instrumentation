@@ -96,6 +96,12 @@ target_link_libraries(integration_application PRIVATE
   instr_istate_lib instr_alarms_lib instr_telemetry_lib)
 gtest_discover_tests(integration_application)
 
+# ---- istate ↔ HQ session (§3.4, §11): reconnect pacing against an absent,
+# a flapping and a healthy HQ ----
+add_executable(integration_hq_session integration/hq_session.cpp)
+target_link_libraries(integration_hq_session PRIVATE instr_istate_lib)
+gtest_discover_tests(integration_hq_session)
+
 # ---- fault injection (§12): storage errors, link loss, hangs, corrupt
 # /pst, full disk, clock jumps, proto mismatch ----
 add_executable(fault_injection fault-injection/fault_tests.cpp)

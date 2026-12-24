@@ -53,7 +53,7 @@ int main(int argc, char** argv)
     instr::SystemTimeSource ts;
     instr::Logger log(sink, ts);
 
-    std::string root = args.root.empty() ? "/" : args.root;
+    const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     instr::NativeFileSystem fs;
     std::string db_path = root + "/pst/state/alarms/active.db";
     instr::alarms::AlarmsCore core(fs, db_path, ts);

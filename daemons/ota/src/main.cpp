@@ -49,7 +49,7 @@ int main(int argc, char** argv)
     instr::StderrSink sink;
     instr::SystemTimeSource ts;
     instr::Logger log(sink, ts);
-    std::string root = args.root.empty() ? "/" : args.root;
+    const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     instr::NativeFileSystem fs;
     // §5: the same binary runs against the simulated platform on a build host.
     bool platform_known = true;

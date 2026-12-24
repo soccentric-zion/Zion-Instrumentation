@@ -82,8 +82,13 @@ class HqClient
   private:
     /// @brief Reconnect loop with jittered backoff.
     void run_loop();
+    /// @brief Dial HQ and wait for the transport to come up.
+    /// @param channel Channel to connect.
+    /// @return True when connected; false on failure, timeout or stop().
+    bool wait_connected(grpc::Channel& channel);
     /// @brief One session attempt.
-    /// @return True when the condition holds; false otherwise.
+    /// @return True when the session was stable, so the backoff starts over;
+    /// false when HQ was unreachable or dropped the session straight away.
     bool try_session();
 
     IstateCore& core_;               ///< istate core (not owned).

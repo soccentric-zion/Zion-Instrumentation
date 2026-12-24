@@ -58,6 +58,7 @@ DaemonArgs parse_daemon_args(int argc, char** argv, const std::string& daemon_na
         else if (arg == "--hub" && i + 1 < argc) { a.hub_socket = argv[++i]; }
         else if (arg == "--platform" && i + 1 < argc) { a.platform = argv[++i]; }
     }
+    while (!a.root.empty() && a.root.back() == '/') a.root.pop_back();
     return a;
 }
 

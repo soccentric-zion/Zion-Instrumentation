@@ -51,13 +51,13 @@ int main(int argc, char** argv)
     instr::telemetry::TelemetryCore core(ts);
     core.set_repro({INSTR_VERSION, "1", "", ""});
 
-    std::string root = args.root.empty() ? "/" : args.root;
+    const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     instr::NativeFileSystem fs;
     auto cfg_schema = instr::load_daemon_schema(fs, root, "telemetry");
     if (!cfg_schema.ok()) log.warning("telemetry", "no JSON Schema installed: " + cfg_schema.error.str() + " — deliveries will be applied unvalidated");
 
     auto table = instr::telemetry::build_telemetry_table(&core);
-    std::string run_dir = args.root.empty() ? "/run/instrumentation" : args.root + "/run/instrumentation";
+    std::string run_dir = root + "/run/instrumentation";
     std::string ctrl_path = args.socket_override.empty() ? run_dir + "/telemetry-ctrl.sock" : args.socket_override;
     instr::ctrl::CtrlServer ctrl(&table, ctrl_path);
     auto e = ctrl.start();

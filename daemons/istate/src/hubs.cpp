@@ -33,6 +33,8 @@
 
 #include <cerrno>
 #include <cstring>
+#include <chrono>
+#include <thread>
 
 namespace instr
 {
@@ -1557,31 +1559,52 @@ void HqClient::run_loop()
     // (§3.4/§11); fleet-wide simultaneous boot does not stampede HQ.
     while (running_.load())
     {
-        if (try_session()) { backoff_.reset(); }
-        else
+        // Always wait between attempts, even after a good session: an HQ that
+        // accepts and then drops us must not be redialled in a tight loop.
+        if (try_session()) backoff_.reset();
+        if (!running_.load()) break;
+        double d = backoff_.next();
+        log_.info("istate", "HQ session retry in " + std::to_string(d) + "s");
+        double slept = 0;
+        while (slept < d && running_.load())
         {
-            double d = backoff_.next();
-            log_.info("istate", "HQ session retry in " + std::to_string(d) + "s");
-            double slept = 0;
-            while (slept < d && running_.load())
-            {
-                struct timespec ts
-                {
-                    0, 100 * 1000 * 1000
-                };
-                nanosleep(&ts, nullptr);
-                slept += 0.1;
-            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            slept += 0.1;
         }
     }
+}
+
+/// @brief Dial HQ and wait for the transport to come up.
+/// @param channel Channel to connect.
+/// @return True when connected; false on failure, timeout or stop().
+bool HqClient::wait_connected(grpc::Channel& channel)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (running_.load() && std::chrono::steady_clock::now() < deadline)
+    {
+        const grpc_connectivity_state state = channel.GetState(true);
+        if (state == GRPC_CHANNEL_READY) return true;
+        if (state == GRPC_CHANNEL_TRANSIENT_FAILURE || state == GRPC_CHANNEL_SHUTDOWN) return false;
+        // Short slices so stop() is responsive.
+        channel.WaitForStateChange(state, std::chrono::system_clock::now() + std::chrono::milliseconds(200));
+    }
+    return false;
 }
 
 /// @brief One HQ session: stream spooled data, receive pushes and commands.
 bool HqClient::try_session()
 {
     auto channel = grpc::CreateCustomChannel(target_, grpc::InsecureChannelCredentials(), grpc::ChannelArguments());
+    // Opening a stream succeeds even when nobody is listening, so the transport
+    // has to be up before this counts as a session.
+    if (!wait_connected(*channel))
+    {
+        core_.hq_session().on_disconnected();
+        return false;
+    }
     auto stub = istate::HqPeer::NewStub(channel);
     grpc::ClientContext ctx;
+    const auto opened = std::chrono::steady_clock::now();
     auto rw = stub->Session(&ctx);
     connected_ = true;
     core_.hq_session().on_connected();
@@ -1638,7 +1661,8 @@ bool HqClient::try_session()
             continue;
         }
         auto rep = core_.drain_northbound(50);
-        if (rep.sent == 0 && !rep.paused)
+        // Nothing went out — empty spool or a refused send. Either way, wait.
+        if (rep.sent == 0)
         {
             struct timespec ts
             {
@@ -1648,11 +1672,15 @@ bool HqClient::try_session()
         }
         if (core_.hq_session().state() == istate::HqSession::State::Backpressured) continue;
     }
+    // stop(): the reader is blocked in Read() until the stream is cancelled.
+    if (open.load()) ctx.TryCancel();
     open = false;
     reader.join();
+    grpc::Status status = rw->Finish();
     connected_ = false;
     core_.hq_session().on_disconnected();
-    return true;
+    if (running_.load()) log_.warning("istate", "HQ session ended: " + (status.ok() ? std::string("closed by HQ") : status.error_message()));
+    return std::chrono::steady_clock::now() - opened >= std::chrono::seconds(10);
 }
 
 } // namespace istate

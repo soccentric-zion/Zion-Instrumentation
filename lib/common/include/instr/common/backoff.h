@@ -56,7 +56,9 @@ class JitteredBackoff
             attempt_ = 1;
             return base_ * jitter_scale();
         }
-        attempt_ <<= 1;
+        // Stop doubling at the cap: an unbounded shift overflows to zero after
+        // 64 failures, which would hand out a zero delay.
+        if (base_ * static_cast<double>(attempt_) < max_) attempt_ <<= 1;
         double d = base_ * static_cast<double>(attempt_);
         if (d > max_) d = max_;
         return d * jitter_scale();

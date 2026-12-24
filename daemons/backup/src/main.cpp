@@ -52,7 +52,7 @@ int main(int argc, char** argv)
     instr::StderrSink sink;
     instr::SystemTimeSource ts;
     instr::Logger log(sink, ts);
-    std::string root = args.root.empty() ? "/" : args.root;
+    const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     instr::NativeFileSystem fs;
     instr::backup::BackupOptions opts;
     // Identity comes from istate via the enrollment state; the daemon never
