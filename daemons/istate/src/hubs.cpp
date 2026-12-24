@@ -22,6 +22,7 @@
  */
 
 #include "instr/istate/hubs.h"
+#include "instr/istate/log_tail.h"
 
 #include "instr/istate/hq_client.h"
 
@@ -1228,33 +1229,36 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
     }
 
     /// @brief Configuration API: live log tail to the peer.
+    /// @param ctx Call context.
+    /// @param req Which lines.
     /// @param writer Stream of log lines.
     /// @return gRPC status when the stream ends.
-    grpc::Status StreamLogs(grpc::ServerContext*, const istate::TailSpec*, grpc::ServerWriter<logmanager::TailLine>* writer) override
+    grpc::Status StreamLogs(grpc::ServerContext* ctx, const istate::TailSpec* req, grpc::ServerWriter<logmanager::TailLine>* writer) override
     {
-        // Fans out the live tail (subscribed via TailFanout; this stream receives
-        // lines while the RPC is open).
-        int sub = core_.tail_fanout().subscribe([&writer](const std::string& json_line) {
+        auto level = severity_of_level(req->min_level());
+        if (!level.ok()) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, level.error.message);
+        TailWanted wanted;
+        wanted.sources.assign(req->sources().begin(), req->sources().end());
+        wanted.min_severity = *level;
+        wanted.since_mono_ns = req->since_mono_ns();
+        wanted.max_rate_per_s = req->max_rate_per_s();
+        wanted.timeout_s = req->timeout_s();
+        LogTail tail(std::move(wanted), core_.clock());
+        const int sub = core_.tail_fanout().subscribe([&tail](const std::string& json_line) {
             auto j = json_parse(json_line);
-            if (!j.ok()) return;
-            logmanager::TailLine line;
-            line.set_source((*j).get_string("source"));
-            line.set_message((*j).get_string("message"));
-            line.mutable_ts()->set_mono_ns(uint64_t((*j).get_number("mono_ns")));
-            writer->Write(line); // best-effort; closes on client disconnect
+            if (j.ok()) tail.offer({uint64_t((*j).get_number("mono_ns")), (*j).get_string("source"), int((*j).get_number("level")), (*j).get_string("message")});
         });
-        // Keep the stream open until the client goes away.
-        // Simple bounded hold: the fanout delivers via Write above.
-        while (true)
-        {
-            struct timespec ts
-            {
-                0, 200 * 1000 * 1000
-            };
-            nanosleep(&ts, nullptr);
-            if (!writer->Write(logmanager::TailLine{})) break; // heartbeat / disconnect check
-        }
-        core_.tail_fanout().unsubscribe(sub);
+        tail.run(
+            [writer](const TailedLine& l) {
+                logmanager::TailLine line;
+                line.set_source(l.source);
+                line.set_message(l.message);
+                line.set_level(common::Severity(l.severity));
+                line.mutable_ts()->set_mono_ns(l.mono_ns);
+                return writer->Write(line);
+            },
+            [ctx] { return ctx->IsCancelled(); });
+        core_.tail_fanout().unsubscribe(sub); // waits for a line on its way to the tail
         return grpc::Status::OK;
     }
 
@@ -1430,6 +1434,22 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         {
             reply->set_code(errc_name(r.error.code));
             reply->set_message(r.error.message);
+        }
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: restart or switch off.
+    /// @param req Action and who asked.
+    /// @param reply Outcome; ok once systemd has accepted the shutdown.
+    /// @return gRPC status.
+    grpc::Status Power(grpc::ServerContext*, const istate::PowerRequest* req, common::Ack* reply) override
+    {
+        const Error e = core_.ops().power(req->action(), req->actor());
+        reply->set_ok(e.ok());
+        if (!e.ok())
+        {
+            reply->set_code(errc_name(e.code));
+            reply->set_message(e.message);
         }
         return grpc::Status::OK;
     }

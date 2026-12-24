@@ -27,6 +27,7 @@
  */
 
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -87,14 +88,14 @@ class SystemTimeSource : public TimeSource
     uint64_t next_seq() override;
 };
 
-/// @brief Manual clock for tests; seq auto-increments.
+/// @brief Manual clock for tests; seq auto-increments. A test may move it while other threads read it.
 class ManualTimeSource : public TimeSource
 {
   public:
-    uint64_t mono = 1'000'000'000ull; ///< Fixed monotonic reading (1 s).
-    int64_t wall = 1'700'000'000'000'000'000ll; ///< Fixed wall reading.
+    std::atomic<uint64_t> mono{1'000'000'000ull}; ///< Fixed monotonic reading (1 s).
+    std::atomic<int64_t> wall{1'700'000'000'000'000'000ll}; ///< Fixed wall reading.
     std::string bid = "boot-1"; ///< Fixed boot id.
-    uint64_t seq_counter = 0; ///< Running sequence counter.
+    std::atomic<uint64_t> seq_counter{0}; ///< Running sequence counter.
     /// @brief Monotonic clock reading in nanoseconds (resets per boot).
     uint64_t mono_ns() override
     {

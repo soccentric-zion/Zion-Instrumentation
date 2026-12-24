@@ -69,7 +69,7 @@ gtest_discover_tests(unit_network_applier)
 # ---- istate domain tests ----
 # istate follows the same src/ include/ test/ shape as every other daemon
 # (§2), so its tests live with it rather than in a directory of their own.
-foreach(t pst config_backup provisioning orchestrator northbound change_guard config http_transfer hq_commands hq_link hq_outbox hq_spool)
+foreach(t pst config_backup log_tail provisioning orchestrator northbound change_guard config http_transfer hq_commands hq_link hq_outbox hq_spool)
   add_executable(unit_istate_${t} ../daemons/istate/test/test_${t}.cpp)
   target_link_libraries(unit_istate_${t} PRIVATE instr_istate_lib)
   target_compile_definitions(unit_istate_${t} PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
@@ -108,6 +108,11 @@ add_executable(integration_update integration/update.cpp)
 target_link_libraries(integration_update PRIVATE instr_istate_lib instr_ota_lib)
 target_compile_definitions(integration_update PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_update)
+
+add_executable(integration_power_logs integration/power_logs.cpp)
+target_link_libraries(integration_power_logs PRIVATE instr_istate_lib instr_ota_lib)
+target_compile_definitions(integration_power_logs PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(integration_power_logs)
 
 add_executable(integration_backup integration/backup.cpp)
 target_link_libraries(integration_backup PRIVATE instr_istate_lib instr_backup_lib)

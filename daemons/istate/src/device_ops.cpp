@@ -23,6 +23,8 @@
 
 #include "instr/istate/device_ops.h"
 
+#include <set>
+
 #include "instr/common/atomic_file.h"
 #include "instr/common/crypto.h"
 #include "instr/istate/core.h"
@@ -114,6 +116,38 @@ Error DeviceOps::factory_reset(const std::string& actor)
     if (!e.ok()) return e;
     core_.log().critical("istate", "FACTORY RESET ordered by " + actor + "; restarting");
     restart_at_ns_ = core_.clock().mono_ns() + kRestartDelay;
+    return e;
+}
+
+Error DeviceOps::power(const std::string& action, const std::string& actor)
+{
+    if (action != "reboot" && action != "poweroff") return Error::make(Errc::InvalidArgument, "action must be reboot or poweroff", "power");
+    // An installed update, or one on trial, does not mind a restart; a
+    // half-written slot does. If the OTA agent cannot be asked the request still
+    // counts: a restart may be the cure.
+    static const std::set<std::string> writing = {"verifying", "preparing", "writing-rootfs", "writing-boot", "finalizing"};
+    auto st = core_.updates().status();
+    Error e = Error::none();
+    if (last_update().phase == UpdatePhase::Installing || (st.ok() && writing.count((*st).get_string("phase")))) e = Error::make(Errc::Busy, "an update is being installed", "power");
+    auto note = [&] {
+        JValue detail = JValue::object();
+        detail.set("action", JValue(action));
+        detail.set("ok", JValue(e.ok()));
+        if (!e.ok()) detail.set("error", JValue(e.message));
+        core_.audit().append(actor, "configuration-ui", "power", detail.dump(), core_.clock());
+        core_.audit().persist();
+        core_.timeline().append("power", actor, detail.dump(), core_.clock());
+    };
+    // On record before the shutdown begins; a refusal by systemd is added.
+    note();
+    if (!e.ok()) return e;
+    core_.log().warning("istate", action + " ordered by " + actor);
+    e = core_.platform().unit_start(action + ".target");
+    if (!e.ok())
+    {
+        core_.log().error("istate", action + " refused: " + e.message);
+        note();
+    }
     return e;
 }
 

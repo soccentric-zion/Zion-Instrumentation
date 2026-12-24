@@ -106,7 +106,7 @@ class TransferTable
     struct Transfer
     {
         std::shared_ptr<PackageSource> source;   ///< The package.
-        std::timed_mutex use;                    ///< Held while the source is in use.
+        std::mutex use;                          ///< Held while the source is in use.
         std::atomic<uint64_t> generation{0};     ///< Bumped by each serve() and by withdraw().
         std::atomic<bool> closed{false};         ///< Set by withdraw().
     };

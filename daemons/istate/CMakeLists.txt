@@ -13,6 +13,7 @@ set(DAEMON_SRC
   src/http_transfer.cpp
   src/hub_server.cpp
   src/hubs.cpp
+  src/log_tail.cpp
   src/northbound.cpp
   src/orchestrator.cpp
   src/package_source.cpp

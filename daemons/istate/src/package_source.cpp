@@ -23,6 +23,9 @@
 
 #include "instr/istate/package_source.h"
 
+#include <chrono>
+#include <thread>
+
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -88,7 +91,7 @@ Error TransferTable::serve(const std::string& id, uint64_t offset, const WriteFn
     {
         Result<std::string> chunk;
         {
-            std::lock_guard<std::timed_mutex> lk(t->use);
+            std::lock_guard<std::mutex> lk(t->use);
             if (t->closed || t->generation != mine) return Error::make(Errc::Unavailable, "transfer withdrawn", "package");
             if (!positioned)
             {
@@ -115,12 +118,16 @@ void TransferTable::withdraw(const std::string& id, const std::function<void()>&
         transfers_.erase(it);
     }
     t->closed = true;
-    if (!t->use.try_lock_for(std::chrono::seconds(5)))
+    // Not a timed_mutex: the thread sanitizer does not know its try_lock_for().
+    std::unique_lock<std::mutex> lk(t->use, std::try_to_lock);
+    for (int i = 0; i < 500 && !lk.owns_lock(); ++i)
     {
-        if (unblock) unblock();
-        t->use.lock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        (void)lk.try_lock();
     }
-    t->use.unlock();
+    if (lk.owns_lock()) return;
+    if (unblock) unblock();
+    lk.lock();
 }
 
 } // namespace istate

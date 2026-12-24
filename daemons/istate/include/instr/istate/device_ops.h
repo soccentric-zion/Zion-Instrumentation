@@ -86,6 +86,11 @@ class DeviceOps
     /// @param actor Who asked.
     /// @return ok() once ordered, Busy during an update.
     Error factory_reset(const std::string& actor);
+    /// @brief Restart or switch off the device with a clean shutdown.
+    /// @param action "reboot" or "poweroff".
+    /// @param actor Who asked.
+    /// @return ok() once systemd has accepted it, Busy while an update is written to the other slot.
+    Error power(const std::string& action, const std::string& actor);
     /// @brief Restart for a factory reset when it is due. Called about once a second.
     void tick();
 
