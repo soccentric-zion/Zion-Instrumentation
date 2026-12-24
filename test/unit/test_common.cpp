@@ -152,6 +152,50 @@ TEST(ConfigDocument, SchemaViolationRejected)
     EXPECT_NE(doc.error.message.find("unknown_key"), std::string::npos);
 }
 
+/// @brief Strings that look like another type, and empty lists, survive save and load.
+TEST(ConfigDocument, RoundTripKeepsStringsAndEmptyLists)
+{
+    const std::string json = R"({"psk":"00123456","a":"true","b":"nan","c":"1e3","d":"","e":"it's \"x\"\\ #1","f":"two\nlines","g":"null","h":"- x","n":7,"t":true,
+        "none":[],"nets":[{"ssid":"007","keys":["0x10","~"],"empty":[]}]})";
+    auto doc = ConfigDocument::parse(json, JValue::object(), "in");
+    ASSERT_TRUE(doc.ok()) << doc.error.str();
+    auto want = json_from_yaml_text(json);
+    auto got = json_from_yaml_text((*doc).to_yaml());
+    ASSERT_TRUE(got.ok()) << (*doc).to_yaml();
+    auto sorted = [](const JValue& v) { return ConfigDocument::parse(v.dump(), JValue::object(), "x").value.to_yaml(); };
+    EXPECT_EQ(sorted(*got), sorted(*want)) << (*doc).to_yaml();
+    EXPECT_TRUE((*got).find("psk")->is_string());
+    EXPECT_EQ((*got).find("f")->as_string(), "two\nlines");
+    EXPECT_TRUE((*got).find("none")->is_array());
+    EXPECT_TRUE((*got).find("nets")->items()[0].find("empty")->is_array());
+    EXPECT_TRUE((*got).find("n")->is_number());
+}
+
+/// @brief A shorter list replaces a longer one; a list with a local edit is refused as a whole.
+TEST(ConfigDocument, MergeReplacesListsAsAWhole)
+{
+    auto cur = ConfigDocument::parse("l:\n  - {a: 1, b: 2}\n  - {a: 3}\nk: 1\n", JValue::object(), "cur").value;
+    auto in = ConfigDocument::parse("l:\n  - {a: 9}\n", JValue::object(), "in").value;
+    EXPECT_TRUE(cur.merge_from(in, Origin::Local, false).empty());
+    EXPECT_EQ(cur.to_yaml(), "k: 1\nl:\n  - a: 9\n");
+    auto hq = ConfigDocument::parse("l: []\nk: 2\n", JValue::object(), "hq").value;
+    EXPECT_EQ(cur.merge_from(hq, Origin::Hq, false), std::vector<std::string>{"l"});
+    EXPECT_EQ(cur.to_yaml(), "k: 2\nl:\n  - a: 9\n");
+    EXPECT_TRUE(cur.merge_from(hq, Origin::Hq, true).empty());
+    EXPECT_EQ(cur.to_yaml(), "k: 2\nl: []\n");
+}
+
+/// @brief A release adds a missing list but never adds elements to one the device has.
+TEST(ConfigDocument, ReleaseMergeLeavesExistingListsAlone)
+{
+    auto cur = ConfigDocument::parse("l:\n  - x\n", JValue::object(), "cur").value;
+    auto rel = ConfigDocument::parse("l: [a, b, c]\nm: [d]\n", JValue::object(), "rel").value;
+    cur.merge_release(rel);
+    EXPECT_EQ(cur.get_list("l"), std::vector<std::string>{"x"});
+    EXPECT_FALSE(cur.has("l.1"));
+    EXPECT_EQ(cur.get_list("m"), std::vector<std::string>{"d"});
+}
+
 /// @brief Origin rules: an HQ push must not overwrite operator (local) values without force.
 TEST(ConfigDocument, OriginRulesLocalProtectedFromHqPush)
 {

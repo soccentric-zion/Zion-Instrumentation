@@ -29,6 +29,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <cstdio>
 
 namespace instr
 {
@@ -59,6 +60,23 @@ Result<Origin> origin_from_name(const std::string& n)
     if (n == "hq") return Result<Origin>::good(Origin::Hq);
     return Result<Origin>::fail(Errc::InvalidArgument, "unknown origin: " + n, "origin_from_name");
 }
+
+namespace
+{
+/// @brief Path of the outermost list that holds @p key, or "" when it is in none.
+/// @param values Flattened values.
+/// @param key Flattened key.
+/// @return Dot-path of the list.
+std::string outermost_list(const std::map<std::string, std::string>& values, const std::string& key)
+{
+    for (size_t dot = key.find('.'); dot != std::string::npos; dot = key.find('.', dot + 1))
+    {
+        const std::string head = key.substr(0, dot);
+        if (values.count(head + ".__count")) return head;
+    }
+    return "";
+}
+} // namespace
 
 /// @brief Load a JSON schema from text (for schemas/*.json at daemon startup).
 /// @param text Schema JSON text.
@@ -105,14 +123,15 @@ Result<ConfigDocument> ConfigDocument::parse(const std::string& yaml_text, const
         /// @param v JSON node to flatten.
         /// @param prefix Dot-path prefix for nested keys.
         /// @param out Receives the flattened pairs.
-        static void walk(const JValue& v, const std::string& prefix, std::map<std::string, std::string>* out)
+        /// @param strings Receives the keys that hold a string.
+        static void walk(const JValue& v, const std::string& prefix, std::map<std::string, std::string>* out, std::set<std::string>* strings)
         {
             if (v.is_object())
             {
                 for (const auto& kv : v.members())
                 {
                     std::string p = prefix.empty() ? kv.first : prefix + "." + kv.first;
-                    walk(kv.second, p, out);
+                    walk(kv.second, p, out, strings);
                 }
             }
             else if (v.is_array())
@@ -123,7 +142,7 @@ Result<ConfigDocument> ConfigDocument::parse(const std::string& yaml_text, const
                 for (size_t i = 0; i < v.items().size(); ++i)
                 {
                     std::string p = prefix + "." + std::to_string(i);
-                    walk(v.items()[i], p, out);
+                    walk(v.items()[i], p, out, strings);
                 }
             }
             else if (v.is_null()) { out->operator[](prefix) = ""; }
@@ -136,10 +155,14 @@ Result<ConfigDocument> ConfigDocument::parse(const std::string& yaml_text, const
                 else
                     out->operator[](prefix) = std::to_string(d);
             }
-            else { out->operator[](prefix) = v.as_string(); }
+            else
+            {
+                out->operator[](prefix) = v.as_string();
+                strings->insert(prefix);
+            }
         }
     };
-    Flatten::walk(*j, "", &doc.values_);
+    Flatten::walk(*j, "", &doc.values_, &doc.strings_);
     for (const auto& kv : doc.values_) doc.origins_[kv.first] = Origin::Default;
     return Result<ConfigDocument>::good(std::move(doc));
 }
@@ -240,6 +263,7 @@ void ConfigDocument::set(const std::string& dot_path, const std::string& scalar,
 {
     values_[dot_path] = scalar;
     origins_[dot_path] = origin;
+    strings_.erase(dot_path);
     // Clear a stale list marker when a scalar replaces a list.
     values_.erase(dot_path + ".__count");
 }
@@ -287,24 +311,57 @@ Origin ConfigDocument::origin_of(const std::string& dot_path) const
 std::vector<std::string> ConfigDocument::merge_from(const ConfigDocument& incoming, Origin in_origin, bool force)
 {
     std::vector<std::string> rejected;
-    for (const auto& kv : incoming.values_)
+    // Origin rules: an HQ push may overwrite default/app/hq keys; local
+    // operator edits are protected unless explicitly forced.
+    const bool respects_local = (in_origin == Origin::Hq || in_origin == Origin::App) && !force;
+    auto take = [&](const std::string& key, const std::string& value) {
+        values_[key] = value;
+        origins_[key] = in_origin;
+        if (incoming.strings_.count(key))
+            strings_.insert(key);
+        else
+            strings_.erase(key);
+    };
+    for (auto it = incoming.values_.begin(); it != incoming.values_.end();)
     {
-        auto oit = origins_.find(kv.first);
-        Origin existing = (oit == origins_.end()) ? Origin::Default : oit->second;
-        // Origin rules: an HQ push may overwrite default/app/hq keys; local
-        // operator edits are protected unless explicitly forced.
-        bool allowed = true;
-        if (in_origin == Origin::Hq && existing == Origin::Local && !force) allowed = false;
-        if (in_origin == Origin::App && existing == Origin::Local && !force) allowed = false;
-        if (!allowed)
+        const std::string list = outermost_list(incoming.values_, it->first);
+        if (list.empty())
         {
-            rejected.push_back(kv.first);
+            if (respects_local && origin_of(it->first) == Origin::Local) { rejected.push_back(it->first); }
+            else
+            {
+                erase_subtree(it->first);
+                take(it->first, it->second);
+            }
+            ++it;
             continue;
         }
-        values_[kv.first] = kv.second;
-        origins_[kv.first] = in_origin;
+        const std::string prefix = list + ".";
+        bool allowed = true;
+        if (respects_local)
+        {
+            for (auto o = values_.lower_bound(prefix); o != values_.end() && o->first.rfind(prefix, 0) == 0; ++o)
+                if (origin_of(o->first) == Origin::Local) allowed = false;
+        }
+        if (allowed) { erase_subtree(list); }
+        else { rejected.push_back(list); }
+        for (; it != incoming.values_.end() && it->first.rfind(prefix, 0) == 0; ++it)
+            if (allowed) take(it->first, it->second);
     }
     return rejected;
+}
+
+/// @brief Drop every key below @p dot_path (not the key itself).
+/// @param dot_path Parent of the keys to drop.
+void ConfigDocument::erase_subtree(const std::string& dot_path)
+{
+    const std::string prefix = dot_path + ".";
+    for (auto it = values_.lower_bound(prefix); it != values_.end() && it->first.rfind(prefix, 0) == 0;)
+    {
+        origins_.erase(it->first);
+        strings_.erase(it->first);
+        it = values_.erase(it);
+    }
 }
 
 /// @brief Release merge: add keys that are missing entirely (new defaults).
@@ -316,10 +373,15 @@ std::vector<std::string> ConfigDocument::merge_from(const ConfigDocument& incomi
 std::vector<std::string> ConfigDocument::merge_release(const ConfigDocument& defaults)
 {
     std::vector<std::string> added;
+    const std::map<std::string, std::string> before = values_;
     for (const auto& kv : defaults.values_)
     {
+        // A list the device already has is complete as it is.
+        const std::string list = outermost_list(defaults.values_, kv.first);
+        if (!list.empty() && (before.count(list) || before.count(list + ".__count"))) continue;
         if (!values_.count(kv.first))
         {
+            if (defaults.strings_.count(kv.first)) strings_.insert(kv.first);
             values_[kv.first] = kv.second;
             origins_[kv.first] = Origin::Default;
             added.push_back(kv.first);
@@ -337,6 +399,7 @@ void ConfigDocument::reset_to_defaults()
         if (oit != origins_.end() && oit->second != Origin::Default)
         {
             origins_.erase(oit);
+            strings_.erase(it->first);
             it = values_.erase(it);
         }
         else { ++it; }
@@ -365,19 +428,45 @@ bool needs_quotes(const std::string& s)
     return false;
 }
 
-/// @brief Quote a scalar for YAML output when required.
-/// @param s Scalar text to quote.
-/// @param s Scalar text to quote.
-/// @return The quoted (or verbatim) text.
+/// @brief Double-quoted YAML form of a string.
+/// @param s Text to quote.
+/// @return The quoted text.
 std::string quote(const std::string& s)
 {
     std::string out = "\"";
     for (char c : s)
     {
-        if (c == '"' || c == '\\') out += '\\';
-        out += c;
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\')
+        {
+            out += '\\';
+            out += c;
+        }
+        else if (u < 0x20 || u == 0x7f)
+        {
+            char esc[8];
+            std::snprintf(esc, sizeof(esc), "\\x%02x", u);
+            out += esc;
+        }
+        else { out += c; }
     }
     return out + "\"";
+}
+
+/// @brief YAML text of one scalar.
+/// @param s Scalar text.
+/// @param is_string True when the value is known to be a string.
+/// @return Text that reads back as the same value and, for a string, the same type.
+std::string scalar_text(const std::string& s, bool is_string)
+{
+    if (!is_string)
+    {
+        if (s.empty()) return "null";
+        return needs_quotes(s) ? quote(s) : s;
+    }
+    if (needs_quotes(s)) return quote(s);
+    auto plain = json_from_yaml_text(s);
+    return plain.ok() && (*plain).is_string() && (*plain).as_string() == s ? s : quote(s);
 }
 
 struct YamlWriter
@@ -439,7 +528,9 @@ struct YamlWriter
         {
             std::string child = prefix.empty() ? k : prefix + "." + k;
             bool has_children = subtree_exists(values, prefix, k);
-            if (has_children)
+            auto count = values.find(child + ".__count");
+            if (count != values.end() && count->second == "0") { *out += pad + k + ": []\n"; }
+            else if (has_children)
             {
                 *out += pad + k + ":\n";
                 walk(values, origins, child, indent + 1, out);
@@ -448,10 +539,7 @@ struct YamlWriter
             {
                 auto vit = values.find(child);
                 if (vit == values.end()) continue;
-                std::string v = vit->second;
-                if (v.empty()) { *out += pad + k + ": null\n"; }
-                else if (needs_quotes(v)) { *out += pad + k + ": " + quote(v) + "\n"; }
-                else { *out += pad + k + ": " + v + "\n"; }
+                *out += pad + k + ": " + vit->second + "\n";
             }
         }
     }
@@ -486,13 +574,7 @@ struct YamlWriter
         // Item is a list element: could be scalar or subtree.
         if (values.count(item) > 0 && !subtree_exists(values, parent_of(item), last_of(item)))
         {
-            std::string v = values.at(item);
-            if (v.empty())
-                *out += pad + "- null\n";
-            else if (needs_quotes(v))
-                *out += pad + "- " + quote(v) + "\n";
-            else
-                *out += pad + "- " + v + "\n";
+            *out += pad + "- " + values.at(item) + "\n";
             return;
         }
         // Subtree item: "- key: value" style with subsequent lines deeper.
@@ -539,8 +621,16 @@ struct YamlWriter
 /// @return YAML text for the values.
 std::string ConfigDocument::to_yaml() const
 {
+    // The writer places text; what each scalar looks like is settled here.
+    std::map<std::string, std::string> text;
+    for (const auto& kv : values_)
+    {
+        const size_t dot = kv.first.find_last_of('.');
+        const bool marker = dot != std::string::npos && kv.first.compare(dot + 1, std::string::npos, "__count") == 0;
+        text[kv.first] = marker ? kv.second : scalar_text(kv.second, strings_.count(kv.first) > 0);
+    }
     std::string out;
-    YamlWriter::walk(values_, origins_, "", 0, &out);
+    YamlWriter::walk(text, origins_, "", 0, &out);
     return out;
 }
 

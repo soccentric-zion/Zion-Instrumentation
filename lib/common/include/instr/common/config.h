@@ -29,6 +29,7 @@
 
 #pragma once
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -148,6 +149,10 @@ class ConfigDocument
     /// protected unless @p force. Merge semantics preserve operator edits
     /// when a release adds keys.
     ///
+    /// A list is replaced as a whole: merging element by element would leave
+    /// the tail of a longer old list behind. A list holding a protected key is
+    /// rejected as a whole, under the path of the list.
+    ///
     /// @param incoming Document to merge.
     /// @param in_origin Origin claimed for @p incoming.
     /// @param force When true, overwrite even protected local keys.
@@ -156,7 +161,7 @@ class ConfigDocument
 
     /// @brief Release merge: add keys that are missing entirely (new defaults).
     ///
-    /// Every existing value is kept.
+    /// Every existing value is kept, and an existing list gains no elements.
     ///
     /// @param defaults Release defaults to merge in.
     /// @return The added dot-paths.
@@ -178,6 +183,11 @@ class ConfigDocument
   private:
     std::map<std::string, std::string> values_; ///< Flattened key → scalar text.
     std::map<std::string, Origin> origins_; ///< Flattened key → who set it.
+    std::set<std::string> strings_; ///< Keys whose value is a string, so "0123" and "true" survive a round trip.
+
+    /// @brief Drop every key below @p dot_path (not the key itself).
+    /// @param dot_path Parent of the keys to drop.
+    void erase_subtree(const std::string& dot_path);
 };
 
 /// @brief Load a JSON schema from text (for schemas/*.json at daemon startup).
