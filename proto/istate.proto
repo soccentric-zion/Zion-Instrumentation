@@ -139,6 +139,13 @@ message ResetRequest {
   string actor        = 3;
 }
 
+// Restarts or switches off the device with a clean shutdown. The answer is not
+// ok when an update is being installed (code "busy") or systemd refuses.
+message PowerRequest {
+  string action = 1;  // reboot / poweroff
+  string actor  = 2;
+}
+
 message EventFilter {
   repeated string kinds = 1;  // boot / config_change / alarm / fault / update / restart / audit
   uint64 since_seq = 2;
@@ -152,12 +159,14 @@ message TimelineEvent {
   string detail_json  = 5;
 }
 
+// Which lines of the live log to stream. Lines that had to be left out (rate,
+// slow reader) are counted in a line from source "istate" with SEV_WARNING.
 message TailSpec {
-  repeated string sources = 1;
-  string min_level    = 2;
-  uint64 since_mono_ns = 3;
-  uint32 max_rate_per_s = 4;
-  uint32 timeout_s     = 5;
+  repeated string sources = 1;  // empty = all
+  string min_level    = 2;      // TRACE, DEBUG, INFO, WARNING, ERROR or CRITICAL; empty = all
+  uint64 since_mono_ns = 3;     // only lines from this device time on; stored lines are not replayed
+  uint32 max_rate_per_s = 4;    // 0 = no limit
+  uint32 timeout_s     = 5;     // the stream ends after this; 0 = when the client leaves
 }
 
 message HealthScoreRequest {}
@@ -215,6 +224,7 @@ service ConfigurationApi {
   rpc GetUpdateStatus(UpdateStatusRequest) returns (UpdateStatus);
   rpc UploadUpdate(stream UploadUpdateChunk) returns (UploadUpdateReply);
   rpc UpdateAction(UpdateActionRequest) returns (common.Ack);
+  rpc Power(PowerRequest) returns (common.Ack);
 }
 
 // ---- Application-facing API (REQ R5, §7.6, §7.8, §6.2) ---------------------
