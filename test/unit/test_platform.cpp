@@ -29,8 +29,10 @@
 #include "instr/common/config.h"
 #include "instr/common/json.h"
 #include "instr/platform/descriptors.h"
+#include "instr/platform/fru.h"
 #include "instr/platform/native.h"
 #include "instr/platform/simulated.h"
+#include "../support/fru_image.h"
 
 using namespace instr;
 using namespace instr::platform;
@@ -204,4 +206,59 @@ TEST(NativeUnits, ControlRunsSystemctlWithoutAShell)
     EXPECT_EQ(args.str(), "[--no-block]\n[--no-ask-password]\n[restart]\n[--]\n[instr-ota.service]\n");
     struct stat st;
     EXPECT_NE(::stat((dir + "/pwned").c_str(), &st), 0);
+}
+
+/// @brief SOM and carrier EEPROM contents give serial, revision and board.
+TEST(BoardIdentity, ReadFromTheEepromCopies)
+{
+    char tpl[] = "/tmp/instr-ident-XXXXXX";
+    const std::string root = ::mkdtemp(tpl);
+    NativePlatform plat(root);
+    EXPECT_EQ(plat.read_factory_identity().error.code, Errc::NotFound);
+
+    // Through the script that makes the copies, on a device tree like the board's.
+    const std::string node = "/sys/firmware/devicetree/base/axi/i2c@ff030000/eeprom@5";
+    const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-board-identity " + root;
+    auto sh = [](const std::string& c) { return ::system(c.c_str()); };
+    ASSERT_EQ(sh("cd " + root + " && mkdir -p proc/device-tree/aliases && for n in 0 1; do mkdir -p .$PWD" + node + "$n sys/firmware/devicetree/base/axi/i2c@ff030000/eeprom@5$n sys/bus/i2c/devices/1-005$n;"
+                 " ln -s $PWD/sys/firmware/devicetree/base/axi/i2c@ff030000/eeprom@5$n sys/bus/i2c/devices/1-005$n/of_node;"
+                 " printf '/axi/i2c@ff030000/eeprom@5%s\\0' $n > proc/device-tree/aliases/nvmem$n; done; mkdir -p sys/bus/i2c/devices/1-0033"), 0);
+    EXPECT_EQ(sh(script), 0) << "EEPROMs without a driver are not an error";
+    EXPECT_FALSE(plat.read_factory_identity().ok());
+    auto write = [&](const char* dev, const std::string& data) { std::ofstream(root + "/sys/bus/i2c/devices/" + dev + "/eeprom", std::ios::binary) << data; };
+    write("1-0050", som_image());
+    EXPECT_EQ(sh(script), 0);
+    auto id = plat.read_factory_identity();
+    ASSERT_TRUE(id.ok()) << id.error.str();
+    EXPECT_EQ(id->serial, "XFLTEST0001");
+    EXPECT_EQ(id->hw_revision, "1");
+    EXPECT_EQ(id->board_variant, "");
+    for (const auto& c : std::vector<std::pair<std::string, std::string>>{{"SCK-KV-G", "kv260"}, {"SCK-KR-G", "kr260"}, {"OTHER", ""}})
+    {
+        write("1-0051", fru_image({"XILINX", c.first, "XFLCARRIER", "5066-01", "", "2"}));
+        EXPECT_EQ(sh(script), 0);
+        EXPECT_EQ(plat.read_factory_identity()->board_variant, c.second);
+    }
+    // A serial that could not be a file name or a header value is no serial.
+    write("1-0050", som_image("../../etc"));
+    EXPECT_EQ(sh(script), 0);
+    EXPECT_FALSE(plat.read_factory_identity().ok());
+    sh("rm -rf " + root);
+}
+
+/// @brief Blank, damaged and cut EEPROMs are refused; no input reads out of bounds.
+TEST(BoardIdentity, DamagedImagesAreRefused)
+{
+    const std::string good = som_image();
+    ASSERT_TRUE(parse_fru_board(good).ok());
+    EXPECT_FALSE(parse_fru_board("").ok());
+    EXPECT_FALSE(parse_fru_board(std::string(512, '\xff')).ok());
+    EXPECT_FALSE(parse_fru_board(std::string(512, '\0')).ok());
+    for (size_t i = 0; i < good.size() - 64; ++i)
+    {
+        std::string bad = good;
+        bad[i] = char(bad[i] ^ 0x20);
+        EXPECT_FALSE(parse_fru_board(bad).ok()) << "byte " << i;
+        EXPECT_FALSE(parse_fru_board(good.substr(0, i)).ok()) << "length " << i;
+    }
 }

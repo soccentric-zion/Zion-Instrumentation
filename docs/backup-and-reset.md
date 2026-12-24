@@ -11,7 +11,7 @@ file). Nothing else is ever added:
 | HQ pairing (`/pst/system/istate/hq-link.yaml`) | a credential; pair again instead |
 | Private keys (WireGuard, SSH host keys) | they identify this device and stay on it |
 | Web accounts (`/pst/webconfig`) | owned by Zion-Configuration |
-| `/pst/factory`, `/pst/machine-id` | identity; survives every reset |
+| `/pst/factory` (`device-id`, written by istate from the SOM EEPROM), `/pst/machine-id` | identity; survives every reset |
 
 Settings can contain secrets such as a Wi-Fi passphrase, so an archive is always
 encrypted (ChaCha20 with HMAC-SHA256); without a key no archive is written. The key is

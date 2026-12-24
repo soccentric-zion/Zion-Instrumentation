@@ -339,16 +339,32 @@ TEST(FaultProto, MismatchRefusedWithAlarm)
 }
 
 // §11 "unclean shutdown": marker-based detection, reported on next boot.
-/// @brief An unclean shutdown is detected via the persistent marker and reported on next boot.
+/// @brief The first start ever is not an unclean one; a power cut is, a proper stop is not.
 TEST(FaultShutdown, UncleanMarkerReportedOnNextBoot)
 {
     FaultFixture f;
-    // No clean-shutdown marker (simulated crash) → boot records the event.
-    auto j = json_parse(f.core->system_info_json());
-    EXPECT_FALSE((*j).find("clean_shutdown")->as_bool());
-    f.core->write_clean_shutdown_marker();
-    auto j2 = json_parse(f.core->system_info_json());
-    EXPECT_TRUE((*j2).find("clean_shutdown")->as_bool());
+    auto clean = [&] { return (*json_parse(f.core->system_info_json())).get_bool("clean_shutdown"); };
+    auto reported = [&] {
+        for (const auto& e : f.core->timeline().since(0))
+            if (e.detail_json.find("unclean_shutdown") != std::string::npos) return true;
+        return false;
+    };
+    const IstateOptions opts = f.core->options();
+    auto start_again = [&] {
+        f.core = std::make_unique<IstateCore>(opts, f.fs, f.plat, f.ts, f.log);
+        f.core->boot({});
+    };
+    EXPECT_TRUE(clean());
+    EXPECT_FALSE(reported());
+    start_again(); // power cut: nothing was written on the way down
+    EXPECT_FALSE(clean());
+    EXPECT_TRUE(reported());
+    f.core->shutdown();
+    start_again();
+    EXPECT_TRUE(clean());
+    EXPECT_FALSE(reported());
+    start_again();
+    EXPECT_FALSE(clean());
 }
 
 // §11 "fleet-wide simultaneous boot": jittered drain + backpressure honoured.

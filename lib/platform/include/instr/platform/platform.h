@@ -45,15 +45,12 @@ namespace instr
 namespace platform
 {
 
-/// @brief Factory-provisioned identity (first-boot key generation, REQ §6.2).
+/// @brief What the board says about itself: on Kria, from the SOM and carrier EEPROMs.
 struct FactoryIdentity
 {
-    std::string serial; ///< Device serial number.
-    std::string hw_revision; ///< Hardware revision string.
-    std::string board_variant; ///< Board variant identifier.
-    std::string mfg_date; ///< Manufacture date.
-    std::string hostname_base; ///< Hostname derived on first boot.
-    std::string identity_secret; ///< Factory-provisioned HMAC key (never logged).
+    std::string serial; ///< SOM serial number.
+    std::string hw_revision; ///< SOM revision.
+    std::string board_variant; ///< "kv260", "kr260", or empty when the carrier is not known.
     bool valid = false; ///< False when the board carries no identity.
 };
 
@@ -165,9 +162,11 @@ class IPlatform
   public:
     virtual ~IPlatform() = default;
 
-    /// @brief Factory identity for first-boot key generation (REQ §6.2).
-    /// @return The factory identity, or an error when the board carries none.
+    /// @brief The board's own identity.
+    /// @return The identity, or NotFound when the board carries none (a normal state).
     virtual Result<FactoryIdentity> read_factory_identity() = 0;
+    /// @brief The system's current hostname.
+    virtual std::string hostname() const = 0;
     /// @brief True when the CSPRNG is seeded and safe for key generation.
     /// @return True when the CSPRNG is seeded.
     virtual bool entropy_available() = 0;

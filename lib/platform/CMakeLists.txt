@@ -3,6 +3,7 @@ add_library(instr_platform STATIC
   src/simulated.cpp
   src/native.cpp
   src/descriptors.cpp
+  src/fru.cpp
 )
 target_include_directories(instr_platform PUBLIC include)
 target_link_libraries(instr_platform PUBLIC instr_common)

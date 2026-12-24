@@ -23,8 +23,10 @@
 
 #include "instr/istate/provisioning.h"
 
-#include <cstring>
-#include <sstream>
+#include <cstdio>
+
+#include "instr/common/crypto.h"
+#include "instr/common/json.h"
 
 namespace instr
 {
@@ -32,156 +34,69 @@ namespace instr
 namespace istate
 {
 
-/// @brief Canonical name of a lifecycle state.
+/// @brief Where the identity is remembered; /pst/factory survives every reset.
+static const char* const kDeviceId = "factory/device-id";
+
+/// @brief Canonical name of a state.
 /// @param s State to name.
-/// @return Canonical name of the lifecycle state.
 const char* Provisioner::state_name(State s) const
 {
-    switch (s)
-    {
-    case State::Virgin: return "virgin";
-    case State::Seeding: return "seeding";
-    case State::Keygen: return "keygen";
-    case State::Enrolling: return "enrolling";
-    case State::Operational: return "operational";
-    }
-    return "unknown";
+    return s == State::Operational ? "operational" : "virgin";
 }
 
-/// @brief Derive a hostname from the factory identity.
-/// @param id Factory identity to derive the hostname from.
-/// @return The derived hostname.
-std::string Provisioner::derive_hostname(const platform::FactoryIdentity& id)
+/// @copydoc Provisioner::establish_identity
+Error Provisioner::establish_identity()
 {
-    // Deterministic from the serial: arch-<last 6 hex of serial>.
-    std::string serial = id.serial;
-    if (serial.size() > 6) serial = serial.substr(serial.size() - 6);
-    std::string h = id.hostname_base.empty() ? "arch" : id.hostname_base;
-    return h + "-" + serial;
-}
-
-/// @brief First-boot sequence: identity, keygen, enrollment, hostname.
-/// @param enroll_fn HQ enrollment round-trip.
-/// @return The established identity, or an error.
-Result<DeviceIdentity> Provisioner::run_first_boot(const EnrollFn& enroll_fn)
-{
-    // 1. Mount and validate /pst; detect virgin state (done by PstStore::mount).
-    if (pst_.schema_version() != "0" && !pst_.exists("system/istate/config.yaml"))
+    DeviceIdentity known;
+    std::string stored;
+    if (auto text = pst_.read_protected(kDeviceId); text.ok())
     {
-        // system/ exists but no identity yet — still virgin for provisioning.
-    }
-    if (!pst_.exists("system/istate/wg-public.key") && pst_.schema_version() == "0") { state_ = State::Virgin; }
-    else if (pst_.exists("system/istate/wg-public.key"))
-    {
-        // Already provisioned: load identity.
-        auto pub = pst_.read_protected("system/istate/wg-public.key");
-        auto host = pst_.read_protected("system/istate/hostname");
-        if (pub.ok() && host.ok())
+        stored = *text;
+        if (auto j = json_parse(stored); j.ok())
         {
-            identity_.wg_public_key = *pub;
-            identity_.hostname = *host;
-            state_ = State::Operational;
-            auto tun = pst_.read_protected("system/istate/wg-peer.yaml");
-            if (tun.ok())
-            {
-                auto j = json_parse(*tun);
-                if (j.ok())
-                {
-                    if (const JValue* v = (*j).find("hq_endpoint")) tunnel_.hq_endpoint = v->as_string();
-                    if (const JValue* v = (*j).find("device_addr")) tunnel_.device_addr = v->as_string();
-                    if (const JValue* v = (*j).find("hq_addr")) tunnel_.hq_addr = v->as_string();
-                    if (const JValue* v = (*j).find("peer_pubkey")) tunnel_.peer_pubkey_b64 = v->as_string();
-                    tunnel_.valid = tunnel_.peer_pubkey_b64.size() > 0;
-                }
-            }
-            return Result<DeviceIdentity>::good(identity_);
+            known.serial = j->get_string("serial");
+            known.hw_revision = j->get_string("hw_revision");
+            known.board_variant = j->get_string("board");
+            known.generated = j->get_bool("generated");
         }
     }
 
-    // 2. Read factory identity; derive hostname.
-    auto fid = plat_.read_factory_identity();
-    if (!fid.ok()) return Result<DeviceIdentity>::fail(fid.error);
-    identity_.serial = fid->serial;
-    identity_.hw_revision = fid->hw_revision;
-    identity_.board_variant = fid->board_variant;
-    identity_.mfg_date = fid->mfg_date;
-    identity_.hostname = derive_hostname(*fid);
-
-    // 3. Seed system/ from image defaults (caller passes defaults via PstStore).
-    state_ = State::Seeding;
-
-    // 4. Check entropy availability, then generate the WireGuard keypair.
-    // The private key never leaves the device.
-    if (!plat_.entropy_available()) return Result<DeviceIdentity>::fail(Errc::Unavailable, "CSPRNG entropy unavailable — refusing to generate keys", "provision");
-    state_ = State::Keygen;
-
-    return generate_and_enroll(false, enroll_fn);
-}
-
-/// @brief Rotate the tunnel key and re-enroll without factory involvement.
-/// @param enroll_fn HQ enrollment round-trip.
-/// @return The new identity, or an error.
-Result<DeviceIdentity> Provisioner::rotate_key(const EnrollFn& enroll_fn)
-{
-    // Rotation: regenerate, re-enroll, no factory involvement (§6.2).
-    if (!plat_.entropy_available()) return Result<DeviceIdentity>::fail(Errc::Unavailable, "entropy unavailable", "rotate");
-    return generate_and_enroll(true, enroll_fn);
-}
-
-/// @brief Shared body of first-boot and rotation.
-/// @param rotation True when this is a key rotation.
-/// @param enroll_fn HQ enrollment round-trip.
-/// @return The established identity, or an error.
-Result<DeviceIdentity> Provisioner::generate_and_enroll(bool rotation, const EnrollFn& enroll_fn)
-{
-    // Keypair generated on device via X25519 (RFC 7748, own implementation).
-    crypto::X25519Key key = crypto::x25519_generate([](uint8_t* out, size_t n) {
-        Error e = crypto::random_bytes(out, n);
-        if (!e.ok())
-        {
-            // Loud failure: key generation must not run without entropy (§6.2).
-            std::memset(out, 0, n); // deterministic-fail; caller checks entropy first
-        }
-    });
-    std::string pub_b64 = crypto::base64_encode(std::string(reinterpret_cast<const char*>(key.pub.data()), 32));
-    std::string priv_b64 = crypto::base64_encode(std::string(reinterpret_cast<const char*>(key.priv.data()), 32));
-
-    // Persist: private key 0600-equivalent in /pst/system/networkd, public key
-    // in istate's folder.
-    Error e = pst_.write_protected("system/networkd/wg-private.key", priv_b64);
-    if (!e.ok()) return Result<DeviceIdentity>::fail(e);
-    e = pst_.write_protected("system/istate/wg-public.key", pub_b64);
-    if (!e.ok()) return Result<DeviceIdentity>::fail(e);
-    e = pst_.write_protected("system/istate/hostname", identity_.hostname);
-    if (!e.ok()) return Result<DeviceIdentity>::fail(e);
-    identity_.wg_public_key = pub_b64;
-
-    // 5. Sign the public key with the factory identity; enroll with HQ.
-    auto fid = plat_.read_factory_identity();
-    if (!fid.ok()) return Result<DeviceIdentity>::fail(fid.error);
-    std::string sig(reinterpret_cast<const char*>(crypto::hmac_sha256(fid->identity_secret, pub_b64).b.data()), 32);
-    identity_.factory_sig = crypto::base64_encode(sig);
-    state_ = State::Enrolling;
-    auto enrolled = enroll_fn(identity_);
-    if (!enrolled.ok())
+    auto board = plat_.read_factory_identity();
+    if (board.ok())
     {
-        // Enrollment may be retried; the device stays operational locally (R10).
-        return Result<DeviceIdentity>::fail(enrolled.error);
+        identity_ = DeviceIdentity{board->serial, board->hw_revision, board->board_variant, false};
+        // The carrier can fail to answer on its own.
+        if (identity_.board_variant.empty() && known.serial == identity_.serial) identity_.board_variant = known.board_variant;
     }
-    tunnel_ = *enrolled;
-    tunnel_.valid = true;
+    else if (!known.serial.empty())
+        identity_ = known;
+    else
+    {
+        if (!plat_.entropy_available()) return Error::make(Errc::Unavailable, "no entropy for a device id", "identity");
+        uint8_t raw[8];
+        if (Error e = crypto::random_bytes(raw, sizeof raw); !e.ok()) return e;
+        char hex[2 * sizeof raw + 1];
+        for (size_t i = 0; i < sizeof raw; ++i) std::snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+        identity_ = DeviceIdentity{std::string("gen-") + hex, "", "", true};
+    }
 
-    // 6. Persist tunnel configuration; 7. transition to operational.
-    JValue peer = JValue::object();
-    peer.set("hq_endpoint", JValue(tunnel_.hq_endpoint));
-    peer.set("device_addr", JValue(tunnel_.device_addr));
-    peer.set("hq_addr", JValue(tunnel_.hq_addr));
-    peer.set("peer_pubkey", JValue(tunnel_.peer_pubkey_b64));
-    e = pst_.write_protected("system/networkd/wg-peer.yaml", peer.dump());
-    if (!e.ok()) return Result<DeviceIdentity>::fail(e);
-    (void)rotation;
+    JValue o = JValue::object();
+    o.set("serial", JValue(identity_.serial));
+    o.set("hw_revision", JValue(identity_.hw_revision));
+    o.set("board", JValue(identity_.board_variant));
+    o.set("generated", JValue(identity_.generated));
+    if (o.dump() != stored)
+    {
+        Error e = pst_.write_protected(kDeviceId, o.dump());
+        // An id that changes with every boot is worse than none.
+        if (!e.ok() && identity_.generated)
+        {
+            identity_ = DeviceIdentity();
+            return e;
+        }
+    }
     state_ = State::Operational;
-    return Result<DeviceIdentity>::good(identity_);
+    return Error::none();
 }
 
 } // namespace istate

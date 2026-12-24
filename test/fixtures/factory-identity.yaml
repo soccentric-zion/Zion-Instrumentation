@@ -1,7 +1,0 @@
-# A manufacturing record as written by the factory programming tool into
-# /pst/factory/identity/identity.yaml. Read-only after manufacture (REQ §6).
-serial: ZION-K26-0001A7F3
-hw_revision: rev-c
-board_variant: zynq-ultrascale
-mfg_date: 2026-02-14
-hostname_base: zion

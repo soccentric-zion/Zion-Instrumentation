@@ -955,9 +955,8 @@ class BackupHubImpl : public TypedHub<backup::BackupHub::Service, backup::Backup
             f->set_data(kv.second);
         }
         reply->set_key(*key);
-        auto id = core_.platform().read_factory_identity();
-        reply->set_device_serial(id.ok() ? id->serial : "");
-        reply->set_hardware_revision(id.ok() ? id->hw_revision : "");
+        reply->set_device_serial(core_.provisioner().identity().serial);
+        reply->set_hardware_revision(core_.provisioner().identity().hw_revision);
         reply->set_schema_version(core_.pst().schema_version());
         reply->set_firmware_version(INSTR_VERSION);
         reply->set_budget_bytes(uint64_t(core_.options().budget_backup));
@@ -1293,40 +1292,21 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
     grpc::Status GetEnrollmentStatus(grpc::ServerContext*, const istate::EnrollmentRequest*, istate::EnrollmentStatus* reply) override
     {
         reply->set_state(core_.provisioner().state_name(core_.provisioner().state()));
-        reply->set_hostname(core_.provisioner().identity().hostname);
-        reply->set_pubkey_b64(core_.provisioner().identity().pubkey_b64());
-        auto tun = core_.pst().read_protected("system/networkd/wg-peer.yaml");
-        reply->set_tunnel_up(core_.platform().hq_reachable());
-        if (tun.ok())
+        reply->set_hostname(core_.platform().hostname());
+        if (HqClient* hq = core_.hq())
         {
-            auto j = json_parse(*tun);
-            if (j.ok()) reply->set_hq_endpoint((*j).get_string("hq_endpoint"));
+            const auto link = hq->status();
+            reply->set_hq_endpoint(link.endpoint);
+            reply->set_tunnel_up(link.state == "online");
         }
         return grpc::Status::OK;
     }
 
-    /// @brief Configuration API: rotate the tunnel key and re-enroll.
-    /// @param req Rotate request.
-    /// @param reply Receives the outcome ack.
-    /// @return gRPC status.
-    grpc::Status RotateKey(grpc::ServerContext*, const istate::RotateKeyRequest* req, common::Ack* reply) override
+    /// @brief Configuration API: retired. There is no enrollment key; pairing again renews the HQ credential.
+    /// @return UNIMPLEMENTED.
+    grpc::Status RotateKey(grpc::ServerContext*, const istate::RotateKeyRequest*, common::Ack*) override
     {
-        // Key rotation without a site visit (§6.2).
-        auto r = core_.provisioner().rotate_key([](const DeviceIdentity&) {
-            // HQ re-enrollment over the tunnel; simulated wiring in tests.
-            TunnelConfig t;
-            t.valid = true;
-            return Result<TunnelConfig>::good(t);
-        });
-        reply->set_ok(r.ok());
-        if (!r.ok())
-            reply->set_message(r.error.str());
-        else
-        {
-            core_.audit().append(req->actor(), "hq", "key_rotation", "{}", core_.clock());
-            core_.audit().persist();
-        }
-        return grpc::Status::OK;
+        return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "pair with HQ again to renew the credential");
     }
 
     /// @brief Configuration API: relay a command to a spoke, correlated to its ack.

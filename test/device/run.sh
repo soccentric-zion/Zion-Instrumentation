@@ -36,6 +36,15 @@ as() { local u=$1; shift; in_c setpriv --reuid "$u" --regid instr --init-groups 
 
 check "all ten units become active" wait_for 60 all_active
 check "all nine spokes are ready" wait_for 60 all_ready
+said() { # pattern in what the running istate has logged since it started
+    local log
+    log=$(in_c sh -c 'journalctl --no-pager -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value instr-istate)')
+    grep -q "INFO istate" <<<"$log" || { echo "FAIL  no istate log to check"; fails=$((fails + 1)); }
+    grep -q "$1" <<<"$log"
+}
+refuse "a first boot reports no unclean shutdown" said "not clean"
+refuse "a first boot reports no enrollment or identity trouble" said "enrollment\|no device identity"
+check "without an EEPROM the device has a generated id" said "device gen-[0-9a-f]\{16\} "
 sleep 10
 for d in istate $SPOKES; do
     n=$(in_c systemctl show -p NRestarts --value "instr-$d")
@@ -68,6 +77,7 @@ check "all ready again after the restart" wait_for 60 all_ready
 in_c systemctl kill -s KILL instr-istate.service
 sleep 3
 check "all nine spokes re-attach after istate is killed" wait_for 60 all_ready
+check "a killed istate is reported" said "not clean"
 in_c systemctl kill -s KILL instr-monitord.service
 sleep 1
 check "a killed spoke comes back" wait_for 60 all_ready
@@ -91,6 +101,11 @@ if [ "$fails" = 0 ]; then
     check "the device goes down" wait_for 30 sh -c "[ \"\$(docker inspect -f '{{.State.Running}}' $NAME)\" = false ]"
     docker start "$NAME" >/dev/null
     check "all ready after a cold start" wait_for 90 all_ready
+    refuse "a clean stop is not reported as unclean" said "not clean"
+    docker kill "$NAME" >/dev/null
+    docker start "$NAME" >/dev/null
+    check "all ready after a power cut" wait_for 90 all_ready
+    check "a power cut is reported" said "not clean"
     check "polkit: istate may reboot" as instr-istate $S start reboot.target
 fi
 

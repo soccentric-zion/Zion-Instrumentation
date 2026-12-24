@@ -209,6 +209,8 @@ class SimulatedPlatform : public IPlatform
 /// @brief Factory identity for first-boot key generation (REQ §6.2).
 /// @return The factory identity, or an error when the board carries none.
     Result<FactoryIdentity> read_factory_identity() override;
+    /// @brief The system's current hostname.
+    std::string hostname() const override;
 /// @brief True when the CSPRNG is seeded and safe for key generation.
     /// @return True when the CSPRNG is seeded.
     bool entropy_available() override;

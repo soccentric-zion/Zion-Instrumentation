@@ -14,6 +14,8 @@ StartLimitAction=reboot
 
 [Service]
 Type=notify
+# As root: the identity EEPROMs are readable for root only. Never a reason not to start.
+ExecStartPre=-+/usr/libexec/instr-board-identity
 ExecStart=/usr/bin/instr-istate
 # On a device istate starts, stops and restarts units through polkit
 # (60-instrumentation.rules); tests and build hosts leave this unset.

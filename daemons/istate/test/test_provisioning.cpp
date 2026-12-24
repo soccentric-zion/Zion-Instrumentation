@@ -31,107 +31,92 @@ using namespace instr;
 using namespace instr::istate;
 using namespace instr::platform;
 
+namespace
+{
 struct ProvFixture
 {
     SimulatedFileSystem fs;
     SimulatedPlatform plat;
     BudgetManager budgets{fs, "/pst"};
     PstStore pst{fs, "/pst", budgets};
-    Provisioner prov{pst, plat, fs};
-    std::map<std::string, std::string> defaults{{"istate", "a: 1\n"}};
-    /// @brief Provisions a temp store, simulated platform and scripted enrollment.
     ProvFixture()
     {
-        plat.set_factory_identity([]() {
-            platform::FactoryIdentity id;
-            id.serial = "SIM-000123";
-            id.hw_revision = "rev-a";
-            id.board_variant = "sim";
-            id.mfg_date = "2025-01-01";
-            id.hostname_base = "arch";
-            id.identity_secret = "factory-secret-abc";
-            id.valid = true;
-            return id;
-        }());
         pst.mount();
-        pst.seed_defaults(defaults);
+        pst.seed_defaults({{"istate", "a: 1\n"}});
+    }
+    void board(const std::string& serial, const std::string& variant = "kv260")
+    {
+        FactoryIdentity id;
+        id.serial = serial;
+        id.hw_revision = "1";
+        id.board_variant = variant;
+        id.valid = !serial.empty();
+        plat.set_factory_identity(id);
+    }
+    /// @brief One start of istate.
+    DeviceIdentity start()
+    {
+        Provisioner p(pst, plat);
+        EXPECT_EQ(p.state(), Provisioner::State::Virgin);
+        const Error e = p.establish_identity();
+        EXPECT_TRUE(e.ok()) << e.str();
+        EXPECT_EQ(p.state(), Provisioner::State::Operational);
+        return p.identity();
     }
 };
+} // namespace
 
-/// @brief First boot: identity, keygen, enrollment, hostname and /pst seed complete in order.
-TEST(Provisioning, FirstBootFullSequence)
+/// @brief The board's serial is the identity; no file, network or HQ is involved.
+TEST(Provisioning, BoardSerialIsTheIdentity)
 {
     ProvFixture f;
-    int enroll_calls = 0;
-    auto id = f.prov.run_first_boot([&](const DeviceIdentity& ident) {
-        ++enroll_calls;
-        EXPECT_EQ(ident.hostname, "arch-000123"); // derived from factory identity
-        EXPECT_NE(ident.pubkey_b64().size(), 0u);
-        // Factory signature present: HQ verifies against the manufacturing record.
-        EXPECT_NE(ident.factory_sig.size(), 0u);
-        TunnelConfig t;
-        t.hq_endpoint = "hq.zion.example:51820";
-        t.device_addr = "10.7.0.2";
-        t.hq_addr = "10.7.0.1";
-        t.peer_pubkey_b64 = "hq-pub-key";
-        return Result<TunnelConfig>::good(t);
-    });
-    ASSERT_TRUE(id.ok());
-    EXPECT_EQ(enroll_calls, 1);
-    EXPECT_EQ(f.prov.state(), Provisioner::State::Operational);
-    // Private key persisted on device only — never in the enrollment request.
-    auto priv = f.pst.read_protected("system/networkd/wg-private.key");
-    ASSERT_TRUE(priv.ok());
-    EXPECT_NE(priv->size(), 0u);
-    // Tunnel config persisted.
-    auto peer = f.pst.read_protected("system/networkd/wg-peer.yaml");
-    ASSERT_TRUE(peer.ok());
-    EXPECT_NE(peer->find("hq.zion.example"), std::string::npos);
-    // Second boot: loads existing identity, no re-enrollment.
-    Provisioner again(f.pst, f.plat, f.fs);
-    auto id2 = again.run_first_boot([](const DeviceIdentity&) {
-        ADD_FAILURE() << "must not re-enroll on a provisioned device";
-        return Result<TunnelConfig>::fail(Errc::Internal, "should not be called", "");
-    });
-    EXPECT_TRUE(id2.ok());
-    EXPECT_EQ(again.state(), Provisioner::State::Operational);
-    EXPECT_EQ(id2->hostname, "arch-000123");
+    f.board("XFLTEST0001");
+    const DeviceIdentity id = f.start();
+    EXPECT_EQ(id.serial, "XFLTEST0001");
+    EXPECT_EQ(id.hw_revision, "1");
+    EXPECT_EQ(id.board_variant, "kv260");
+    EXPECT_FALSE(id.generated);
 }
 
-/// @brief Key generation without entropy is refused — never a weak key (§6.2).
-TEST(Provisioning, RefusesKeygenWithoutEntropy)
+/// @brief One failed EEPROM read does not change who the device is.
+TEST(Provisioning, IdentityIsRememberedWhenTheEepromFails)
 {
     ProvFixture f;
+    f.board("XFLTEST0001");
+    f.start();
+    f.board("");
+    DeviceIdentity id = f.start();
+    EXPECT_EQ(id.serial, "XFLTEST0001");
+    EXPECT_EQ(id.board_variant, "kv260");
+    f.board("XFLTEST0001", ""); // only the carrier fails
+    EXPECT_EQ(f.start().board_variant, "kv260");
+}
+
+/// @brief A board without a serial gets one random id for life, resets included.
+TEST(Provisioning, GeneratedIdIsStableAndUnique)
+{
+    ProvFixture a, b;
+    a.board("");
+    b.board("");
+    const DeviceIdentity first = a.start();
+    EXPECT_TRUE(first.generated);
+    EXPECT_EQ(first.serial.size(), 20u);
+    EXPECT_NE(first.serial, b.start().serial);
+    a.fs.remove("/pst/system", true);
+    a.fs.remove("/pst/state", true);
+    EXPECT_EQ(a.start().serial, first.serial);
+    a.board("XFLTEST0002"); // the EEPROM answers after all
+    EXPECT_EQ(a.start().serial, "XFLTEST0002");
+}
+
+/// @brief No entropy: no id rather than a guessable or changing one.
+TEST(Provisioning, NoIdWithoutEntropy)
+{
+    ProvFixture f;
+    f.board("");
     f.plat.set_entropy_available(false);
-    auto r = f.prov.run_first_boot([](const DeviceIdentity&) { return Result<TunnelConfig>::fail(Errc::Unavailable, "no", ""); });
-    EXPECT_FALSE(r.ok());
-    EXPECT_EQ(r.error.code, Errc::Unavailable);
-    EXPECT_NE(r.error.message.find("entropy"), std::string::npos);
-}
-
-/// @brief Key rotation regenerates and re-enrolls without factory involvement.
-TEST(Provisioning, KeyRotationWithoutSiteVisit)
-{
-    ProvFixture f;
-    auto first = f.prov.run_first_boot([](const DeviceIdentity&) {
-        TunnelConfig t;
-        t.valid = true;
-        return Result<TunnelConfig>::good(t);
-    });
-    ASSERT_TRUE(first.ok());
-    std::string old_pub = first->wg_public_key;
-    int enroll_calls = 0;
-    auto rotated = f.prov.rotate_key([&](const DeviceIdentity&) {
-        ++enroll_calls;
-        TunnelConfig t;
-        t.valid = true;
-        return Result<TunnelConfig>::good(t);
-    });
-    ASSERT_TRUE(rotated.ok());
-    EXPECT_EQ(enroll_calls, 1); // re-enrolled with HQ
-    EXPECT_NE(rotated->wg_public_key, old_pub); // fresh keypair
-    EXPECT_EQ(f.prov.state(), Provisioner::State::Operational);
-    auto pub_now = f.pst.read_protected("system/istate/wg-public.key");
-    ASSERT_TRUE(pub_now.ok());
-    EXPECT_EQ(*pub_now, rotated->wg_public_key);
+    Provisioner p(f.pst, f.plat);
+    EXPECT_EQ(p.establish_identity().code, Errc::Unavailable);
+    EXPECT_EQ(p.state(), Provisioner::State::Virgin);
+    EXPECT_TRUE(p.identity().serial.empty());
 }

@@ -38,6 +38,7 @@ gtest_discover_tests(unit_system_files)
 
 add_executable(unit_platform unit/test_platform.cpp)
 target_link_libraries(unit_platform PRIVATE instr_platform)
+target_compile_definitions(unit_platform PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(unit_platform)
 
 add_executable(unit_catalog unit/test_catalog_codegen.cpp)

@@ -35,9 +35,6 @@ SimulatedPlatform::SimulatedPlatform()
     identity_.serial = "SIM-0001";
     identity_.hw_revision = "rev-a";
     identity_.board_variant = "sim";
-    identity_.mfg_date = "2025-01-01";
-    identity_.hostname_base = "sim-device";
-    identity_.identity_secret = "sim-factory-secret";
     identity_.valid = true;
     units_["instr-istate.service"] = true;
 }
@@ -97,12 +94,18 @@ void SimulatedPlatform::append_kernel_line(const std::string& line)
     kernel_log_.push_back(line);
 }
 
-/// @brief Factory identity for first-boot key generation (REQ §6.2).
+/// @brief The system's current hostname.
+std::string SimulatedPlatform::hostname() const
+{
+    return "zion-sim";
+}
+
+/// @brief The scripted board identity.
 /// @return The scripted factory identity.
 Result<FactoryIdentity> SimulatedPlatform::read_factory_identity()
 {
     std::lock_guard<std::mutex> lk(mu_);
-    if (!identity_.valid) return Result<FactoryIdentity>::fail(Errc::NotFound, "factory identity not provisioned", "simulated");
+    if (!identity_.valid) return Result<FactoryIdentity>::fail(Errc::NotFound, "no identity EEPROM", "simulated");
     return Result<FactoryIdentity>::good(identity_);
 }
 /// @brief True when the CSPRNG is seeded and safe for key generation.

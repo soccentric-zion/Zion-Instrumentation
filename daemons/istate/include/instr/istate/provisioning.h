@@ -28,12 +28,9 @@
  */
 
 #pragma once
-#include <functional>
 #include <string>
-#include <vector>
 
-#include "instr/common/crypto.h"
-#include "instr/common/filesystem.h"
+#include "instr/common/error.h"
 #include "instr/istate/pst.h"
 #include "instr/platform/platform.h"
 
@@ -43,57 +40,38 @@ namespace instr
 namespace istate
 {
 
-/// @brief Device identity established at first boot.
+/// @brief Who this device is.
 struct DeviceIdentity
 {
-    std::string hostname;          ///< Derived from factory identity.
-    std::string serial;            ///< Factory serial.
-    std::string hw_revision;       ///< Board revision.
-    std::string board_variant;     ///< Board variant.
-    std::string mfg_date;          ///< Manufacture date.
-    std::string wg_public_key;     ///< WireGuard public key (base64).
-    std::string factory_sig;       ///< HMAC(factory secret, pubkey) — base64.
-    /// @brief The public key in base64 (identity accessor).
-    /// @return The public key in base64.
-    std::string pubkey_b64() const
-    {
-        return wg_public_key;
-    }
+    std::string serial;            ///< SOM serial number, or a generated id.
+    std::string hw_revision;       ///< Board revision; empty when not known.
+    std::string board_variant;     ///< "kv260" / "kr260"; empty when not known.
+    bool generated = false;        ///< The board has no readable serial: the id was made on first boot.
 };
 
-/// @brief WireGuard tunnel configuration returned by HQ enrollment.
-struct TunnelConfig
-{
-    std::string hq_endpoint;         ///< HQ tunnel endpoint.
-    std::string device_addr;         ///< Device tunnel address.
-    std::string hq_addr;             ///< HQ tunnel address.
-    std::string peer_pubkey_b64;     ///< HQ's public key.
-    bool valid = false;              ///< False until enrollment succeeds.
-};
-
-/// @brief First-boot provisioning state machine: key generation and HQ enrollment.
+/// @brief Establishes the device identity without factory files, network or HQ.
+///
+/// The SOM EEPROM decides. What it said is remembered in
+/// /pst/factory/device-id, which survives every reset, so that one failed read
+/// does not turn the device into a stranger. A board without a serial gets a
+/// random id, once, kept in the same file.
 class Provisioner
 {
   public:
-    /// @brief Provisioning lifecycle states.
+    /// @brief Lifecycle state.
     enum class State
     {
-        Virgin,        ///< No system/ yet.
-        Seeding,       ///< Defaults written.
-        Keygen,        ///< Generating tunnel keypair.
-        Enrolling,     ///< Enrolling with HQ.
-        Operational,   ///< Fully provisioned.
+        Virgin,        ///< No identity yet.
+        Operational,   ///< Usable. Pairing with HQ is a separate matter.
     };
     /// @brief Canonical name of a state.
     /// @param s State to name.
-    /// @return Canonical name of the lifecycle state.
     const char* state_name(State s) const;
 
-    /// @brief Bind the provisioner to the store, platform and filesystem.
+    /// @brief Bind to storage and platform.
     /// @param pst /pst store.
-    /// @param plat Platform (factory identity + entropy).
-    /// @param fs Storage backend.
-    Provisioner(PstStore& pst, platform::IPlatform& plat, IFileSystem& fs) : pst_(pst), plat_(plat), fs_(fs)
+    /// @param plat Board identity and entropy.
+    Provisioner(PstStore& pst, platform::IPlatform& plat) : pst_(pst), plat_(plat)
     {
     }
 
@@ -102,52 +80,22 @@ class Provisioner
     {
         return state_;
     }
-    /// @brief Established identity (after first boot).
-    /// @return The established identity (after first boot).
+    /// @brief The established identity.
     const DeviceIdentity& identity() const
     {
         return identity_;
     }
-    /// @brief Tunnel configuration from enrollment.
-    /// @return The tunnel configuration from enrollment.
-    const TunnelConfig& tunnel() const
-    {
-        return tunnel_;
-    }
 
-    /// @brief First-boot sequence (§6.2).
-    ///
-    /// @p enroll_fn performs the HQ round-trip: given the signed enrollment
-    /// request, it returns the tunnel configuration.
-    using EnrollFn = std::function<Result<TunnelConfig>(const DeviceIdentity&)>;
-    /// @brief Run first boot: identity, keygen, enrollment, hostname, /pst seed.
-    /// @param enroll_fn HQ enrollment round-trip.
-    /// @return The established identity, or an error.
-    Result<DeviceIdentity> run_first_boot(const EnrollFn& enroll_fn);
-
-    /// @brief Key rotation without a site visit: regenerate, re-enroll, no factory involvement.
-    /// @param enroll_fn HQ enrollment round-trip.
-    /// @return The new identity, or an error.
-    Result<DeviceIdentity> rotate_key(const EnrollFn& enroll_fn);
-
-    /// @brief Hostname derivation from factory identity.
-    /// @param id Factory identity to derive the hostname from.
-    /// @return The derived hostname.
-    static std::string derive_hostname(const platform::FactoryIdentity& id);
+    /// @brief Read or make the identity; runs on every start.
+    /// @return ok(), also when it could not be remembered on a board that has its own; an error
+    ///         when a generated id is needed and cannot be made or stored.
+    Error establish_identity();
 
   private:
-    /// @brief Shared body of first-boot and rotation.
-    /// @param rotation True when this is a key rotation.
-    /// @param enroll_fn HQ enrollment round-trip.
-    /// @return The established identity, or an error.
-    Result<DeviceIdentity> generate_and_enroll(bool rotation, const EnrollFn& enroll_fn);
-
     PstStore& pst_;                ///< /pst store (not owned).
-    platform::IPlatform& plat_;     ///< Factory identity + entropy (not owned).
-    IFileSystem& fs_;               ///< Storage backend.
+    platform::IPlatform& plat_;     ///< Board identity and entropy (not owned).
     State state_ = State::Virgin;  ///< Lifecycle state.
     DeviceIdentity identity_;      ///< Established identity.
-    TunnelConfig tunnel_;          ///< Enrollment result.
 };
 
 } // namespace istate

@@ -23,6 +23,8 @@
 
 #include "instr/platform/native.h"
 
+#include "instr/platform/fru.h"
+
 #include "instr/common/json.h"
 #include "instr/common/process.h"
 
@@ -119,37 +121,38 @@ bool NativePlatform::apply_enabled() const
     return mutations_;
 }
 
-/// @brief Factory identity for first-boot key generation (REQ §6.2).
-/// @return The factory identity, or an error when the board carries none.
+/// @brief The board's own identity, from the copies instr-board-identity made of the EEPROMs.
+/// @return The identity, or NotFound when the board carries none.
 Result<FactoryIdentity> NativePlatform::read_factory_identity()
 {
-    auto f = read_file("/pst/factory/identity/identity.yaml");
-    if (!f.ok()) return Result<FactoryIdentity>::fail(f.error.code, f.error.message, "factory identity");
+    using R = Result<FactoryIdentity>;
+    auto som = read_file("/run/zion-identity/som");
+    if (!som.ok()) return R::fail(Errc::NotFound, "no identity EEPROM", "board identity");
+    auto card = parse_fru_board(*som);
+    if (!card.ok()) return R::fail(card.error);
     FactoryIdentity id;
-    // Minimal YAML scalar extraction (config library handles full validation
-    // elsewhere); keys are flat.
-    auto get = [&](const std::string& key) -> std::string {
-        size_t pos = f->find(key + ":");
-        if (pos == std::string::npos) return "";
-        size_t vs = f->find_first_not_of(" \t", pos + key.size() + 1);
-        size_t ve = f->find('\n', vs);
-        if (vs == std::string::npos) return "";
-        if (ve == std::string::npos) ve = f->size();
-        std::string v = f->substr(vs, ve - vs);
-        while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
-        if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
-        return v;
-    };
-    id.serial = get("serial");
-    id.hw_revision = get("hw_revision");
-    id.board_variant = get("board_variant");
-    id.mfg_date = get("mfg_date");
-    id.hostname_base = get("hostname_base");
-    auto secret = read_file("/pst/factory/identity/.secret");
-    id.identity_secret = secret.ok() ? *secret : "";
-    id.valid = !id.serial.empty();
-    if (!id.valid) return Result<FactoryIdentity>::fail(Errc::Corrupt, "identity.yaml incomplete", "factory identity");
-    return Result<FactoryIdentity>::good(id);
+    // The serial names the device towards HQ and in file names.
+    const bool usable = !card->serial.empty() && card->serial.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == std::string::npos;
+    if (!usable) return R::fail(Errc::Corrupt, "the SOM EEPROM holds no usable serial number", "board identity");
+    id.serial = card->serial;
+    id.hw_revision = card->revision;
+    if (auto c = read_file("/run/zion-identity/carrier"); c.ok())
+    {
+        if (auto carrier = parse_fru_board(*c); carrier.ok())
+        {
+            if (carrier->product.rfind("SCK-KV", 0) == 0) id.board_variant = "kv260";
+            if (carrier->product.rfind("SCK-KR", 0) == 0) id.board_variant = "kr260";
+        }
+    }
+    id.valid = true;
+    return R::good(id);
+}
+
+/// @brief The system's current hostname.
+std::string NativePlatform::hostname() const
+{
+    char name[256] = "";
+    return ::gethostname(name, sizeof name - 1) == 0 ? name : "";
 }
 
 /// @brief True when the CSPRNG is seeded and safe for key generation.

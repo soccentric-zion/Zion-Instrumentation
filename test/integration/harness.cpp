@@ -270,18 +270,18 @@ TEST(IntegrationUncleanShutdown, MarkerMissingReportedNextBoot)
 {
     Harness h;
     h.core->boot(h.defaults());
+    EXPECT_TRUE(h.core->last_shutdown_clean()) << "nothing ran before the first boot";
+    const IstateOptions opts = h.core->options();
     // No marker written → next boot sees unclean shutdown.
-    ASSERT_FALSE(h.core->last_shutdown_clean());
-    h.core->shutdown(); // writes the marker
-    EXPECT_TRUE(h.core->last_shutdown_clean());
-    // Reboot: clean path.
-    IstateOptions opts;
-    opts.pst_root = h.run_dir + "/pst";
-    opts.run_dir = h.run_dir + "/run/instrumentation";
-    opts.build_version = "test";
     IstateCore core2(opts, h.fs, h.plat, h.ts, h.log);
     EXPECT_TRUE(core2.boot(h.defaults()));
+    EXPECT_FALSE(core2.last_shutdown_clean());
+    core2.shutdown(); // writes the marker
     EXPECT_TRUE(core2.last_shutdown_clean());
+    // Reboot: clean path.
+    IstateCore core3(opts, h.fs, h.plat, h.ts, h.log);
+    EXPECT_TRUE(core3.boot(h.defaults()));
+    EXPECT_TRUE(core3.last_shutdown_clean());
 }
 
 /// @brief Events from every source land in one ordered per-device timeline (§7.1).

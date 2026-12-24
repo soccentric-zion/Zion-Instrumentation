@@ -9,25 +9,11 @@
 set -eu
 
 RUN_DIR=/run/instrumentation
-mkdir -p "$RUN_DIR" /pst/system /pst/backup /pst/factory/identity
+mkdir -p "$RUN_DIR" /pst/system /pst/backup /pst/factory
 # On a device systemd-tmpfiles creates these (system/tmpfiles.d).
 for d in istate networkd monitord hardware faults alarms logs telemetry ota backup; do
   mkdir -p "/pst/state/$d"
 done
-
-# A factory identity is normally written by the manufacturing tool. Without
-# one istate boots unprovisioned, which is legal but makes the container
-# less useful as a stand-in for a real device.
-if [ ! -f /pst/factory/identity/identity.yaml ]; then
-  cat > /pst/factory/identity/identity.yaml <<YAML
-serial: SIM-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
-hw_revision: sim-rev-a
-board_variant: x86-64
-mfg_date: 1970-01-01
-hostname_base: zion-sim
-YAML
-  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /pst/factory/identity/.secret
-fi
 
 pids=""
 start() {

@@ -42,7 +42,7 @@ namespace istate
 
 /// @brief Construct the core and all subsystems.
 IstateCore::IstateCore(IstateOptions opts, IFileSystem& fs, platform::IPlatform& plat, TimeSource& ts, Logger& log)
-    : opts_(std::move(opts)), fs_(fs), plat_(plat), ts_(ts), log_(log), budgets_(fs, opts_.pst_root), pst_(fs, opts_.pst_root, budgets_), provisioner_(pst_, plat, fs), orchestrator_(plat, ts), timeline_(5000),
+    : opts_(std::move(opts)), fs_(fs), plat_(plat), ts_(ts), log_(log), budgets_(fs, opts_.pst_root), pst_(fs, opts_.pst_root, budgets_), provisioner_(pst_, plat), orchestrator_(plat, ts), timeline_(5000),
       outbox_(fs, ts, log, HqSpoolConfig{opts_.pst_root + "/state/istate/hq-spool", opts_.spool_max_bytes, 256 * 1024}), config_service_(pst_, fs), audit_(fs, opts_.pst_root + "/state/istate/audit.log", 2000), reconciler_(ts)
 {
     budgets_.set_budget("spool", uint64_t(opts_.budget_spool));
@@ -94,17 +94,21 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         timeline_.append("boot", "istate", "{\"pst_corrupt\":true}", ts_);
         pending_alarms_.push_back({INSTR_ALARM_ISTATE_PST_CORRUPT, std::to_string(mount.corrupt.size()) + " /pst file(s) failed both copies"});
     }
-    // Unclean shutdown detection via the clean-shutdown marker (§11). The
-    // marker lives under /pst/state/istate — /run is tmpfs and would be empty on
-    // every boot, which would report every boot as unclean.
-    observed_clean_shutdown_ = fs_.exists(clean_shutdown_marker_path());
+    // Unclean shutdown detection (§11). Two marks under /pst/state/istate: one
+    // says that istate has run, the other that it was stopped properly. With
+    // neither this is the first start (or the first after a reset), and there
+    // is no earlier shutdown to judge.
+    const bool ran_before = fs_.exists(running_marker_path());
+    observed_clean_shutdown_ = !ran_before || fs_.exists(clean_shutdown_marker_path());
     if (!observed_clean_shutdown_)
     {
         log_.warning("istate", "previous shutdown was not clean");
         timeline_.append("boot", "istate", "{\"unclean_shutdown\":true}", ts_);
         pending_alarms_.push_back({INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN, "previous shutdown left no clean-shutdown marker"});
     }
-    // Clear it for this run: a crash now leaves no marker for the next boot.
+    // From here on a crash or power cut leaves only the first mark.
+    fs_.mkdirs(opts_.pst_root + "/state/istate");
+    fs_.write(running_marker_path(), std::to_string(ts_.wall_ns()));
     fs_.remove(clean_shutdown_marker_path(), false);
     if (pst_.factory_reset_ordered())
     {
@@ -129,12 +133,12 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     }
 
     // 3. Load persisted schemas for config validation (registered by wiring).
-    // 4. Provisioning state machine (§6.2).
-    auto enrolled = provisioner_.run_first_boot([](const DeviceIdentity&) { return Result<TunnelConfig>::fail(Errc::Unavailable, "HQ pairing replaces enrollment", "enroll"); });
-    if (enrolled.ok())
-        log_.info("istate", "provisioning state: " + std::string(provisioner_.state_name(provisioner_.state())));
+    // 4. Who this device is. It needs no factory files, network or HQ, and a
+    // failure does not hold up the rest.
+    if (Error e = provisioner_.establish_identity(); !e.ok())
+        log_.error("istate", "no device identity: " + e.str());
     else
-        log_.warning("istate", "enrollment deferred: " + enrolled.error.str());
+        log_.info("istate", "device " + provisioner_.identity().serial + (provisioner_.identity().generated ? " (generated: the board has no readable serial)" : ""));
 
     // 5. Orchestrate the spokes (observation daemons start first, §7.1).
     // Liveness is a ping over each spoke's own channel; the answer arrives as
@@ -696,12 +700,12 @@ IstateCore::ConfigAckState IstateCore::config_ack_state(const std::string& daemo
 /// @return The system info as JSON.
 std::string IstateCore::system_info_json() const
 {
-    auto fid = plat_.read_factory_identity();
+    const DeviceIdentity& id = provisioner_.identity();
     JValue o = JValue::object();
-    o.set("hostname", JValue(provisioner_.identity().hostname));
-    o.set("serial", JValue(fid.ok() ? fid->serial : ""));
-    o.set("hw_revision", JValue(fid.ok() ? fid->hw_revision : ""));
-    o.set("board_variant", JValue(fid.ok() ? fid->board_variant : ""));
+    o.set("hostname", JValue(plat_.hostname()));
+    o.set("serial", JValue(id.serial));
+    o.set("hw_revision", JValue(id.hw_revision));
+    o.set("board_variant", JValue(id.board_variant));
     o.set("firmware_version", JValue(INSTR_VERSION));
     o.set("suite_version", JValue(INSTR_VERSION));
     o.set("config_schema_version", JValue(pst_.schema_version()));
@@ -805,6 +809,12 @@ Result<bool> IstateCore::factory_reset(const std::string& actor, const std::stri
 std::string IstateCore::clean_shutdown_marker_path() const
 {
     return opts_.pst_root + "/state/istate/clean-shutdown";
+}
+
+/// @brief Path of the mark that istate has run on this /pst.
+std::string IstateCore::running_marker_path() const
+{
+    return opts_.pst_root + "/state/istate/has-run";
 }
 
 /// @brief Write the clean-shutdown marker.

@@ -42,7 +42,8 @@ CommandTable build_istate_table(IstateCore* core)
     t.add({"status", "hub status: provisioning, spokes, spool, HQ session", {}, [core](const std::string&) {
                JValue o = JValue::object();
                o.set("provisioning", JValue(core->provisioner().state_name(core->provisioner().state())));
-               o.set("hostname", JValue(core->provisioner().identity().hostname));
+               o.set("serial", JValue(core->provisioner().identity().serial));
+               o.set("hostname", JValue(core->platform().hostname()));
                o.set("spool_records", JValue(double(core->outbox().spool().pending())));
                o.set("hq_state", JValue(core->hq() ? core->hq()->status().state : std::string("starting")));
                o.set("degraded", JValue(core->orchestrator().degraded()));

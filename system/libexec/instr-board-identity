@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copies the identity EEPROMs of the Kria SOM and carrier card to
+# /run/zion-identity, where istate can read them: the kernel gives the
+# originals to root only. Runs as root before istate (instr-istate.service).
+# The device tree names the two: aliases nvmem0 (SOM) and nvmem1 (carrier).
+# A board without them, or with one that cannot be read, is normal here.
+#
+# The directory belongs to root, so nobody can plant a link in it.
+set -u
+root=${1:-}
+out="$root/run/zion-identity"
+mkdir -p "$out" && chmod 0755 "$out" || exit 0
+
+copy() { # alias, name
+    node=$(tr -d '\0' <"$root/proc/device-tree/aliases/$1" 2>/dev/null) || return 0
+    [ -n "$node" ] || return 0
+    for dev in "$root"/sys/bus/i2c/devices/*; do
+        [ -e "$dev/eeprom" ] || continue
+        case "$(readlink -f "$dev/of_node")" in
+        */devicetree/base"$node")
+            # The board area is at the start; the rest is of no interest.
+            if head -c 512 "$dev/eeprom" >"$out/.$2" 2>/dev/null && [ -s "$out/.$2" ]; then
+                chmod 0444 "$out/.$2"
+                mv -f "$out/.$2" "$out/$2"
+            fi
+            rm -f "$out/.$2"
+            return 0
+            ;;
+        esac
+    done
+}
+
+copy nvmem0 som
+copy nvmem1 carrier
+exit 0

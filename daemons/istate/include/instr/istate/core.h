@@ -420,6 +420,8 @@ class IstateCore
     /// @brief Marker file path.
     /// @return The marker file path.
     std::string clean_shutdown_marker_path() const;
+    /// @brief Path of the mark that istate has run on this /pst.
+    std::string running_marker_path() const;
     /// @brief True when the previous shutdown was clean.
     bool last_shutdown_clean() const
     {
