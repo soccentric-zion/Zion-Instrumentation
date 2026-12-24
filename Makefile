@@ -26,12 +26,13 @@ IMAGE_DEP :=
 endif
 
 .DEFAULT_GOAL := build
-.PHONY: setup docker-image docker-install help build test check-format format tidy clean
+.PHONY: setup docker-image docker-install help build test test-network check-format format tidy clean
 
 help:
 	@echo 'Arches Instrumentation — make targets (host-native, PRESET=$(PRESET)):'
 	@echo '  make build         default: host-native build -> $(BUILD_DIR)/'
 	@echo '  make test          run the test suite (ctest) natively'
+	@echo '  make test-network  apply settings to a real systemd-networkd and nftables in a container'
 	@echo '  make check-format  clang-format gate natively'
 	@echo '  make format        apply .clang-format natively'
 	@echo '  make tidy          clang-tidy natively (run-clang-tidy target)'
@@ -47,6 +48,9 @@ test: build
 	tools/ci/check_agent_proto.sh
 	tools/ci/check_ota_agent_proto.sh
 	$(RUN) ctest --preset $(PRESET) --output-on-failure
+
+test-network: build
+	test/network/run.sh
 
 check-format: $(IMAGE_DEP)
 	$(RUN) cmake --preset $(PRESET)

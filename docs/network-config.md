@@ -95,3 +95,5 @@ All in `/run`, so they are gone after a reboot and written again from the docume
 - `/run/zion-net/nftables.nft`, `chrony/zion.sources`, `authorized_keys/<user>`, `wpa_supplicant-<if>.conf`, `hostapd-<if>.conf`
 
 A file of the image that already says the same is left in charge and no file is written. A file that does not change is not written again, and only services whose files changed are reloaded.
+
+`make test-network` applies documents to a real `systemd-networkd`, `nftables`, `chronyd` and `sshd` in a container and checks the kernel state, a DHCP server on the other end, the rollback and a power cut.
