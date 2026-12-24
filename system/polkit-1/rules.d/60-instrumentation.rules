@@ -1,0 +1,42 @@
+// What the unprivileged istate and networkd daemons may ask systemd to do.
+// Named units and verbs only: anything not listed here is left to polkit's
+// default, which refuses a process without an interactive session.
+
+polkit.addRule(function(action, subject) {
+    var MANAGE_UNITS = "org.freedesktop.systemd1.manage-units";
+    var unit, verb;
+
+    if (subject.user === "instr-istate") {
+        if (action.id !== MANAGE_UNITS) {
+            return polkit.Result.NOT_HANDLED;
+        }
+        unit = action.lookup("unit") || "";
+        verb = action.lookup("verb") || "";
+        if (/^(start|stop|restart)$/.test(verb) &&
+            /^(instr-(networkd|monitord|hardware|faults|alarms|logmanager|telemetry|ota|backup)|webconfigd|zion-ota-agent|zion-apud)\.service$/.test(unit)) {
+            return polkit.Result.YES;
+        }
+        return polkit.Result.NOT_HANDLED;
+    }
+
+    if (subject.user === "instr-networkd") {
+        if (action.id === MANAGE_UNITS) {
+            unit = action.lookup("unit") || "";
+            verb = action.lookup("verb") || "";
+            if (/^(start|stop|restart|reload|reload-or-restart|try-restart|reload-or-try-restart)$/.test(verb) &&
+                /^(sshd\.socket|sshd@[^\/\s]+\.service|chronyd\.service|nftables\.service|systemd-networkd\.service|(wpa_supplicant|hostapd)@[^\/\s]+\.service)$/.test(unit)) {
+                return polkit.Result.YES;
+            }
+            return polkit.Result.NOT_HANDLED;
+        }
+        if (action.id === "org.freedesktop.network1.reload" ||
+            action.id === "org.freedesktop.network1.reconfigure" ||
+            action.id === "org.freedesktop.hostname1.set-hostname" ||
+            action.id === "org.freedesktop.hostname1.set-static-hostname" ||
+            action.id === "org.freedesktop.timedate1.set-timezone") {
+            return polkit.Result.YES;
+        }
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});

@@ -137,6 +137,13 @@ target_link_libraries(unit_ctrl_surface PRIVATE
   instr_ota_lib instr_backup_lib instr_ctrl)
 gtest_discover_tests(unit_ctrl_surface)
 
+# ---- polkit rules, run in duktape (the engine polkit uses) ----
+find_library(DUKTAPE_LIB duktape REQUIRED)
+add_executable(polkit_rules polkit/polkit_rules_test.cpp)
+target_link_libraries(polkit_rules PRIVATE ${DUKTAPE_LIB})
+target_compile_definitions(polkit_rules PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(polkit_rules)
+
 # ---- coverage gate inputs (Jenkins parses ctest; coverage via gcovr) ----
 # The gate is a hard requirement (§12), so a missing gcovr must fail the
 # build rather than quietly removing the target and letting CI "pass" a
