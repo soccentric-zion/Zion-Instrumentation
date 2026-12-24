@@ -1,6 +1,58 @@
-# networkd configuration (defaults)
+# networkd configuration (defaults). The document is described in
+# docs/network-config.md.
+#
+# These values describe what the image already does (etc/systemd/network in
+# meta-zion): applying them on first boot writes no network file and leaves
+# every link as it is.
 enabled: true
 log_level: INFO
-tunnel_guard_timeout_s: 30
-remote_ssh_default_enabled: false
 connectivity_probe_interval_s: 10
+confirm_window_s: 60
+hostname: ""
+timezone: UTC
+ntp:
+  servers: []
+ssh:
+  enabled: false
+  keys_only: true
+  authorized_keys: []
+dns:
+  servers: []
+  search: []
+interfaces:
+  - name: end0
+    type: ethernet
+    metric: 100
+    ipv4:
+      method: dhcp
+    ipv6:
+      method: auto
+  - name: eth-vlan10
+    type: vlan
+    metric: 110
+    vlan:
+      id: 10
+      parent: end0
+    ipv4:
+      method: dhcp
+    ipv6:
+      method: auto
+  - name: wlan0
+    type: wifi
+    metric: 600
+    ipv4:
+      method: dhcp
+    ipv6:
+      method: auto
+wifi:
+  country: ""
+  client:
+    enabled: false
+    interface: wlan0
+    networks: []
+wireguard: []
+firewall:
+  enabled: true
+  rules: []
+  masquerade: []
+  port_forwards: []

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://arches.soccentric.com/schemas/networkd.schema.json",
-  "title": "networkd configuration (REQ \u00a77.2)",
-  "description": "Validated at load; a typo is a loud rejection, never a silent behavioural change (REQ \u00a79).",
+  "title": "networkd configuration (REQ §7.2)",
+  "description": "Network and host settings. docs/network-config.md explains the document and the rules that cross fields.",
   "type": "object",
   "properties": {
     "enabled": {
@@ -11,6 +11,7 @@
     },
     "log_level": {
       "type": "string",
+      "description": "Runtime log level.",
       "enum": [
         "TRACE",
         "DEBUG",
@@ -18,229 +19,741 @@
         "WARNING",
         "ERROR",
         "CRITICAL"
-      ],
-      "description": "Runtime log level for this daemon (\u00a74)."
+      ]
     },
-    "tunnel_guard_timeout_s": {
+    "connectivity_probe_interval_s": {
       "type": "number",
-      "minimum": 1,
-      "description": "Auto-revert a change that kills the tunnel after this long (\u00a77.2, mandatory)."
+      "minimum": 0.1,
+      "description": "How often link state is checked."
     },
-    "remote_ssh_default_enabled": {
-      "type": "boolean",
-      "description": "Inbound SSH; off by default (\u00a77.2, \u00a710)."
+    "confirm_window_s": {
+      "type": "integer",
+      "minimum": 15,
+      "maximum": 600,
+      "description": "How long a change that can cut connectivity waits for ConfirmChange before it reverts. Default 60."
     },
     "remote_ssh_max_ttl_s": {
       "type": "integer",
       "minimum": 1,
-      "description": "Upper bound on a time-boxed remote access window."
-    },
-    "connectivity_probe_interval_s": {
-      "type": "number",
-      "minimum": 0.1
+      "maximum": 86400,
+      "description": "Upper bound on a time-boxed SSH window."
     },
     "ssh_sweep_interval_s": {
       "type": "number",
-      "minimum": 0.1
+      "minimum": 0.1,
+      "description": "How often expired SSH windows are closed."
     },
-    "interfaces": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "dhcp",
-              "static",
-              "vlan",
-              "bond",
-              "unused"
-            ]
-          },
-          "address": {
-            "type": "string"
-          },
-          "prefix": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 128
-          },
-          "vlan_id": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4094
-          },
-          "bond_member": {
-            "type": "string"
-          },
-          "priority": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "name",
-          "mode"
-        ],
-        "additionalProperties": false
-      }
+    "hostname": {
+      "type": "string",
+      "description": "Static host name. Empty keeps the current one.",
+      "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)?$"
     },
-    "wireless": {
+    "timezone": {
+      "type": "string",
+      "description": "IANA time zone name such as Europe/Berlin. Empty keeps the current one.",
+      "maxLength": 64,
+      "pattern": "^([A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*)?$"
+    },
+    "ntp": {
       "type": "object",
+      "description": "Time servers for chrony.",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "description": "Preferred over the servers of the image. Empty uses only those of the image.",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "description": "Host name or IP address.",
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9:][A-Za-z0-9.:-]*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ssh": {
+      "type": "object",
+      "description": "SSH access.",
       "properties": {
         "enabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "SSH accepts connections. Default false."
         },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "client",
-            "ap",
-            "off"
-          ]
+        "keys_only": {
+          "type": "boolean",
+          "description": "Refuse passwords. Default true."
         },
-        "interface": {
-          "type": "string"
-        },
-        "ssid": {
-          "type": "string"
-        },
-        "country": {
-          "type": "string"
-        },
-        "ap_channel": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 196
+        "authorized_keys": {
+          "type": "array",
+          "description": "Public keys, grouped by login user.",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "description": "Keys of one user.",
+            "properties": {
+              "user": {
+                "type": "string",
+                "description": "Login user, not root.",
+                "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+              },
+              "keys": {
+                "type": "array",
+                "description": "OpenSSH public keys, one per item, without options.",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "description": "OpenSSH public key.",
+                  "maxLength": 4096
+                }
+              }
+            },
+            "required": [
+              "user",
+              "keys"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
     },
     "dns": {
       "type": "object",
+      "description": "DNS for every interface in this document that has an IP configuration.",
       "properties": {
         "servers": {
           "type": "array",
+          "description": "DNS servers.",
+          "maxItems": 8,
           "items": {
-            "type": "string"
+            "type": "string",
+            "description": "IP address.",
+            "pattern": "^[0-9A-Fa-f:.]{2,45}$"
           }
         },
         "search": {
           "type": "array",
+          "description": "Search domains.",
+          "maxItems": 8,
           "items": {
-            "type": "string"
+            "type": "string",
+            "description": "Domain name.",
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
           }
+        },
+        "override_dhcp": {
+          "type": "boolean",
+          "description": "Ignore the DNS servers offered by DHCP and router advertisements. Default false."
         }
       },
       "additionalProperties": false
     },
-    "routes": {
+    "interfaces": {
       "type": "array",
+      "description": "Interfaces. A physical interface that is not listed keeps the default of the image (DHCP).",
+      "maxItems": 64,
       "items": {
         "type": "object",
+        "description": "One network interface.",
         "properties": {
-          "destination": {
-            "type": "string"
+          "name": {
+            "type": "string",
+            "description": "Kernel interface name, 1 to 15 characters.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
           },
-          "gateway": {
-            "type": "string"
+          "type": {
+            "type": "string",
+            "description": "Kind of interface. vlan, bond and bridge are created by the device.",
+            "enum": [
+              "ethernet",
+              "wifi",
+              "vlan",
+              "bond",
+              "bridge"
+            ]
           },
-          "iface": {
-            "type": "string"
+          "enabled": {
+            "type": "boolean",
+            "description": "false keeps the link administratively down. Default true."
+          },
+          "description": {
+            "type": "string",
+            "description": "Free text for the operator.",
+            "maxLength": 128
+          },
+          "ipv4": {
+            "type": "object",
+            "description": "IPv4 settings.",
+            "properties": {
+              "method": {
+                "type": "string",
+                "description": "Default dhcp.",
+                "enum": [
+                  "dhcp",
+                  "static",
+                  "disabled"
+                ]
+              },
+              "addresses": {
+                "type": "array",
+                "description": "Static addresses with prefix length.",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "description": "Address with prefix length.",
+                  "pattern": "^[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}$"
+                }
+              },
+              "gateway": {
+                "type": "string",
+                "description": "Default gateway. Only with method static.",
+                "pattern": "^[0-9A-Fa-f:.]{2,45}$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "ipv6": {
+            "type": "object",
+            "description": "IPv6 settings.",
+            "properties": {
+              "method": {
+                "type": "string",
+                "description": "auto = router advertisements and DHCPv6. Default auto.",
+                "enum": [
+                  "auto",
+                  "static",
+                  "disabled"
+                ]
+              },
+              "addresses": {
+                "type": "array",
+                "description": "Static addresses with prefix length.",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "description": "Address with prefix length.",
+                  "pattern": "^[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}$"
+                }
+              },
+              "gateway": {
+                "type": "string",
+                "description": "Default gateway. Only with method static.",
+                "pattern": "^[0-9A-Fa-f:.]{2,45}$"
+              }
+            },
+            "additionalProperties": false
           },
           "metric": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Route metric of the default route from this interface; lower is preferred. Default 100."
+          },
+          "mtu": {
+            "type": "integer",
+            "minimum": 576,
+            "maximum": 9000,
+            "description": "Link MTU in bytes."
+          },
+          "mac_address": {
+            "type": "string",
+            "description": "Override of the hardware address.",
+            "pattern": "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
+          },
+          "required_for_online": {
+            "type": "boolean",
+            "description": "Boot waits for this link. Default true for ethernet, false for every other type and for a disabled interface."
+          },
+          "routes": {
+            "type": "array",
+            "description": "Static routes through this interface.",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "description": "One static route.",
+              "properties": {
+                "destination": {
+                  "type": "string",
+                  "description": "CIDR, or \"default\" for 0.0.0.0/0 (an IPv6 gateway makes it ::/0).",
+                  "pattern": "^(default|[0-9A-Fa-f:.]{2,45}/[0-9]{1,3})$"
+                },
+                "gateway": {
+                  "type": "string",
+                  "description": "Next hop. Leave out for an on-link route.",
+                  "pattern": "^[0-9A-Fa-f:.]{2,45}$"
+                },
+                "metric": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295,
+                  "description": "Lower wins."
+                }
+              },
+              "required": [
+                "destination"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "vlan": {
+            "type": "object",
+            "description": "Only with type vlan.",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4094,
+                "description": "VLAN tag."
+              },
+              "parent": {
+                "type": "string",
+                "description": "Interface that carries the tag.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+              }
+            },
+            "required": [
+              "id",
+              "parent"
+            ],
+            "additionalProperties": false
+          },
+          "bond": {
+            "type": "object",
+            "description": "Only with type bond.",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "description": "Bonding mode. Default active-backup.",
+                "enum": [
+                  "active-backup",
+                  "802.3ad",
+                  "balance-rr",
+                  "balance-xor",
+                  "balance-alb",
+                  "balance-tlb",
+                  "broadcast"
+                ]
+              },
+              "members": {
+                "type": "array",
+                "description": "Member interfaces.",
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "description": "Member interface name.",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+                }
+              },
+              "primary": {
+                "type": "string",
+                "description": "Preferred member with mode active-backup.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+              }
+            },
+            "required": [
+              "members"
+            ],
+            "additionalProperties": false
+          },
+          "bridge": {
+            "type": "object",
+            "description": "Only with type bridge.",
+            "properties": {
+              "members": {
+                "type": "array",
+                "description": "Bridge ports.",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "description": "Port interface name.",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+                }
+              },
+              "stp": {
+                "type": "boolean",
+                "description": "Spanning tree. Default false."
+              }
+            },
+            "required": [
+              "members"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
-          "destination"
+          "name",
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "wifi": {
+      "type": "object",
+      "description": "Wi-Fi client and access point.",
+      "properties": {
+        "country": {
+          "type": "string",
+          "description": "ISO 3166 country code. Needed when the client or the access point is on.",
+          "pattern": "^([A-Z]{2})?$"
+        },
+        "client": {
+          "type": "object",
+          "description": "Join a network.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Default false."
+            },
+            "interface": {
+              "type": "string",
+              "description": "Default wlan0.",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+            },
+            "networks": {
+              "type": "array",
+              "description": "Known networks.",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "description": "One network.",
+                "properties": {
+                  "ssid": {
+                    "type": "string",
+                    "description": "Network name, 1 to 32 bytes.",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "security": {
+                    "type": "string",
+                    "description": "wpa accepts WPA2 and WPA3 personal.",
+                    "enum": [
+                      "open",
+                      "wpa"
+                    ]
+                  },
+                  "psk": {
+                    "type": "string",
+                    "description": "WPA passphrase, 8 to 63 printable ASCII characters, or a 64 digit hexadecimal key. Secret: always quote it.",
+                    "maxLength": 64,
+                    "writeOnly": true
+                  },
+                  "hidden": {
+                    "type": "boolean",
+                    "description": "The network does not broadcast its name."
+                  },
+                  "priority": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": "Higher is preferred."
+                  }
+                },
+                "required": [
+                  "ssid",
+                  "security"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "access_point": {
+          "type": "object",
+          "description": "Provide a network.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Default false."
+            },
+            "interface": {
+              "type": "string",
+              "description": "Default wlan0.",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+            },
+            "ssid": {
+              "type": "string",
+              "description": "Network name, 1 to 32 bytes.",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "security": {
+              "type": "string",
+              "description": "Default wpa2.",
+              "enum": [
+                "open",
+                "wpa2"
+              ]
+            },
+            "psk": {
+              "type": "string",
+              "description": "WPA passphrase, 8 to 63 printable ASCII characters, or a 64 digit hexadecimal key. Secret: always quote it.",
+              "maxLength": 64,
+              "writeOnly": true
+            },
+            "hidden": {
+              "type": "boolean",
+              "description": "Do not broadcast the name."
+            },
+            "band": {
+              "type": "string",
+              "description": "Default 2.4GHz.",
+              "enum": [
+                "2.4GHz",
+                "5GHz"
+              ]
+            },
+            "channel": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 165,
+              "description": "Default 6, or 36 on 5GHz."
+            },
+            "address": {
+              "type": "string",
+              "description": "IPv4 address of the device on this network. Default 192.168.50.1/24.",
+              "pattern": "^[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}$"
+            },
+            "dhcp_server": {
+              "type": "boolean",
+              "description": "Hand out addresses. Default true."
+            },
+            "share_uplink": {
+              "type": "boolean",
+              "description": "Give clients access to the other networks through NAT. Default false."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "wireguard": {
+      "type": "array",
+      "description": "WireGuard tunnels. The private key is made on the device and is never part of this document; read the public key from the networkd status command.",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "description": "One tunnel.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Interface name, for example wg0.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Default true."
+          },
+          "addresses": {
+            "type": "array",
+            "description": "Tunnel addresses.",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "description": "Address with prefix length.",
+              "pattern": "^[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}$"
+            }
+          },
+          "listen_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Leave out to let the kernel choose."
+          },
+          "mtu": {
+            "type": "integer",
+            "minimum": 1280,
+            "maximum": 9000,
+            "description": "Tunnel MTU."
+          },
+          "peers": {
+            "type": "array",
+            "description": "Peers.",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "description": "One peer.",
+              "properties": {
+                "public_key": {
+                  "type": "string",
+                  "description": "Base64 public key.",
+                  "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
+                },
+                "preshared_key": {
+                  "type": "string",
+                  "description": "Optional base64 key. Secret.",
+                  "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
+                  "writeOnly": true
+                },
+                "endpoint": {
+                  "type": "string",
+                  "description": "host:port, or [IPv6]:port.",
+                  "maxLength": 260,
+                  "pattern": "^(\\[[0-9A-Fa-f:]+\\]|[A-Za-z0-9.-]+):[0-9]{1,5}$"
+                },
+                "allowed_ips": {
+                  "type": "array",
+                  "description": "Networks behind the peer. A route is added for each.",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "description": "Network in CIDR form.",
+                    "pattern": "^[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}$"
+                  }
+                },
+                "keepalive_s": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535,
+                  "description": "Persistent keepalive; 0 is off."
+                }
+              },
+              "required": [
+                "public_key",
+                "allowed_ips"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "addresses",
+          "peers"
         ],
         "additionalProperties": false
       }
     },
     "firewall": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "allow",
-              "deny"
-            ]
-          },
-          "proto": {
-            "type": "string",
-            "enum": [
-              "tcp",
-              "udp",
-              "icmp",
-              "any"
-            ]
-          },
-          "src": {
-            "type": "string"
-          },
-          "dst_port": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 65535
-          },
-          "comment": {
-            "type": "string"
+      "type": "object",
+      "description": "Input filter and NAT.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Default true. NAT stays active when false."
+        },
+        "rules": {
+          "type": "array",
+          "description": "Checked in order, first match wins. What no rule matches is dropped. Web (8443, 80), DHCP, ICMP and replies are always allowed; SSH is allowed after these rules while it is enabled.",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "description": "One rule.",
+            "properties": {
+              "action": {
+                "type": "string",
+                "description": "allow or deny.",
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              },
+              "protocol": {
+                "type": "string",
+                "description": "Default any.",
+                "enum": [
+                  "tcp",
+                  "udp",
+                  "any"
+                ]
+              },
+              "ports": {
+                "type": "string",
+                "description": "Port, range or list, for example 502 or 5000-5010,8883. Needs tcp or udp. Quote it.",
+                "maxLength": 128,
+                "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*$"
+              },
+              "source": {
+                "type": "string",
+                "description": "Address or CIDR. Leave out for any.",
+                "pattern": "^[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?$"
+              },
+              "interface": {
+                "type": "string",
+                "description": "Incoming interface. Leave out for all.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+              },
+              "comment": {
+                "type": "string",
+                "description": "Free text.",
+                "maxLength": 100
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
           }
         },
-        "required": [
-          "action",
-          "proto"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "port_forwards": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "proto": {
+        "masquerade": {
+          "type": "array",
+          "description": "Outgoing interfaces whose traffic is hidden behind the address of the device.",
+          "maxItems": 16,
+          "items": {
             "type": "string",
-            "enum": [
-              "tcp",
-              "udp"
-            ]
-          },
-          "listen_port": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          },
-          "dest_ip": {
-            "type": "string"
-          },
-          "dest_port": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
+            "description": "Outgoing interface.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
           }
         },
-        "required": [
-          "proto",
-          "listen_port",
-          "dest_ip",
-          "dest_port"
-        ],
-        "additionalProperties": false
-      }
+        "port_forwards": {
+          "type": "array",
+          "description": "Forwards from the device to another host.",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "description": "One forward.",
+            "properties": {
+              "protocol": {
+                "type": "string",
+                "description": "tcp or udp.",
+                "enum": [
+                  "tcp",
+                  "udp"
+                ]
+              },
+              "listen_port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Port on the device. Not 80 or 8443."
+              },
+              "interface": {
+                "type": "string",
+                "description": "Incoming interface. Leave out for all.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"
+              },
+              "destination": {
+                "type": "string",
+                "description": "IPv4 address of the target.",
+                "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"
+              },
+              "destination_port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Port on the target."
+              },
+              "comment": {
+                "type": "string",
+                "description": "Free text.",
+                "maxLength": 100
+              }
+            },
+            "required": [
+              "protocol",
+              "listen_port",
+              "destination",
+              "destination_port"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     }
   },
-  "required": [
-    "enabled"
-  ],
   "additionalProperties": false
 }
