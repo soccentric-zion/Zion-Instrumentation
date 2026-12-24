@@ -419,6 +419,23 @@ TEST(AtomicFile, BothCopiesCorruptReportsLoudly)
     EXPECT_EQ(r.error.code, Errc::Corrupt);
 }
 
+/// @brief A write cut short at any step leaves the old contents or the new, never neither.
+TEST(AtomicFile, PowerLossAtAnyStepKeepsAReadableCopy)
+{
+    const std::string path = "/pst/system/x/config.yaml";
+    for (int step = 0; step <= 4; ++step)
+    {
+        SimulatedFileSystem fs;
+        ASSERT_TRUE(AtomicFile::write_protected(fs, path, "old").ok());
+        fs.fail_writes_after(4 + step); // the first write took four
+        (void)AtomicFile::write_protected(fs, path, "new");
+        fs.reset_injections();
+        auto r = AtomicFile::read_protected(fs, path);
+        ASSERT_TRUE(r.ok()) << "unreadable after step " << step;
+        EXPECT_TRUE(*r == "old" || *r == "new") << *r;
+    }
+}
+
 // ---------------- tar (ustar) ----------------
 
 /// @brief write_ustar/read_ustar round-trip file contents, modes and names.

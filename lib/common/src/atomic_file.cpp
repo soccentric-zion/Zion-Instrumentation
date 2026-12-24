@@ -65,18 +65,18 @@ Error AtomicFile::write(IFileSystem& fs, const std::string& path, const std::str
 /// @return ok() on success, or the underlying I/O error.
 Error AtomicFile::write_protected(IFileSystem& fs, const std::string& path, const std::string& data)
 {
-    // Redundant copy per level (REQ §4/§6): the .bak copy holds the same new
-    // content; if a crash interrupts the update cycle, the old .bak from the
-    // previous completed write remains last-known-good.
-    Error e = write(fs, path, data);
-    if (!e.ok()) return e;
-    e = fs.write(backup_path(path), data);
-    if (!e.ok()) return e;
-    // Checksum sidecars for both copies.
-    std::string sum = crypto::sha256(data).hex();
-    e = write(fs, checksum_path(path), sum);
-    if (!e.ok()) return e;
-    return write(fs, backup_path(path) + ".checksum", sum);
+    // One copy at a time, contents then checksum: whatever the interruption
+    // point, the copy not being written still matches its own checksum, so a
+    // power cut yields the old contents or the new ones (REQ §4/§6).
+    const std::string sum = crypto::sha256(data).hex();
+    for (const std::string& copy : {path, backup_path(path)})
+    {
+        Error e = write(fs, copy, data);
+        if (!e.ok()) return e;
+        e = write(fs, copy + ".checksum", sum);
+        if (!e.ok()) return e;
+    }
+    return Error::none();
 }
 
 /// @brief Read a protected file, falling back to the .bak copy on checksum mismatch.
