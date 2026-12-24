@@ -143,7 +143,12 @@ printf 'ssh: {enabled: false, authorized_keys: []}\n' | set_config >/dev/null
 check "SSH is off again" wait_for 10 filtered 10.50.0.7 22
 check "the socket is closed" c sh -c '! systemctl is-active sshd.socket'
 
-echo "-- Wi-Fi files"
+echo "-- Wi-Fi"
+id=$(printf 'wifi: {country: DE, access_point: {enabled: true, interface: wl-ap, ssid: zion, psk: longenough}}\n' | set_config | change_id)
+check "hostapd starts for an interface with a dash in its name" wait_for 10 c grep -q "^interface=wl-ap" /tmp/hostapd-started
+check "polkit let networkd start it" applied
+printf 'wifi: {country: DE, access_point: {enabled: false}}\n' | set_config >/dev/null
+check "and stops when switched off" wait_for 10 c sh -c "! systemctl is-active 'hostapd@wl\\x2dap.service'"
 c sh -c 'mkdir -p /tmp/w; sed -n "/=== .*wpa_supplicant-wlan0/,/^=== /p" /src/daemons/networkd/test/golden/wifi-nat.expected | grep -v "^===" > /tmp/w/wpa.conf; sed -n "/=== .*hostapd-wlan1/,/^=== /p" /src/daemons/networkd/test/golden/wifi-nat.expected | grep -v "^===" | sed "s/^driver=.*/driver=none/" > /tmp/w/hostapd.conf'
 check "wpa_supplicant reads the file" c sh -c 'timeout 2 wpa_supplicant -D none -i wlan0 -c /tmp/w/wpa.conf > /tmp/w/wpa.log 2>&1; test -s /tmp/w/wpa.conf && ! grep -iE "line [0-9]+:|failed to (read|parse)" /tmp/w/wpa.log'
 check "hostapd reads the file" c sh -c 'timeout 2 hostapd /tmp/w/hostapd.conf > /tmp/w/hostapd.log 2>&1; test -s /tmp/w/hostapd.conf && ! grep -iE "line [0-9]+:|errors? found" /tmp/w/hostapd.log'

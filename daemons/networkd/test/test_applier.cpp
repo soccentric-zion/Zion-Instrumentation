@@ -228,6 +228,16 @@ TEST_F(Device, AccessPointStartsHostapdAndStopsSupplicant)
     EXPECT_FALSE(exists("/run/zion-net/wpa_supplicant-wlan0.conf"));
 }
 
+/// @brief A dash in an interface name is escaped in the unit, and stays as it is in the file name.
+TEST_F(Device, UnitNamesAreEscaped)
+{
+    ASSERT_EQ(apply("wifi: {country: DE, access_point: {enabled: true, interface: wl-ap-0, ssid: b, psk: \"longenough\"}}\n"), std::vector<std::string>{});
+    EXPECT_NE(commands().find("restart hostapd@wl\\x2dap\\x2d0.service\n"), std::string::npos) << commands();
+    EXPECT_TRUE(exists("/run/zion-net/hostapd-wl-ap-0.conf"));
+    apply(defaults());
+    EXPECT_NE(commands().find("stop hostapd@wl\\x2dap\\x2d0.service\n"), std::string::npos) << commands();
+}
+
 /// @brief SSH is switched at its socket, and a key that is removed is gone.
 TEST_F(Device, SshFollowsTheSettings)
 {

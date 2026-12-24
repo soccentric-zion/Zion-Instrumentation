@@ -37,6 +37,15 @@ ExecStart=/usr/sbin/chronyd -n -x -f /etc/chrony-test.conf
 ExecReload=/usr/bin/chronyc reload sources
 U
 printf 'sourcedir /run/zion-net/chrony\nuser root\n' > /etc/chrony-test.conf
+# There is no radio: this shows which instance starts, and which file it finds.
+cat > /etc/systemd/system/hostapd@.service <<'U'
+[Unit]
+ConditionPathExists=/run/zion-net/hostapd-%I.conf
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/cp /run/zion-net/hostapd-%I.conf /tmp/hostapd-started
+U
 cat > /etc/systemd/system/sshd.socket <<'U'
 [Socket]
 ListenStream=22

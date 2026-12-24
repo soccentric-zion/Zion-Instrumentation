@@ -61,6 +61,14 @@ const char* const kSshUnit = "sshd.socket";
 const char* const kChronyUnit = "chronyd.service";
 const char* const kKeyDir = "/pst/state/networkd";
 
+/// @brief An interface name as the instance of a unit, as `systemd-escape` writes it: `-` stands for `/` there.
+std::string unit_instance(const std::string& name)
+{
+    std::string out;
+    for (char c : name) out += c == '-' ? std::string("\\x2d") : std::string(1, c);
+    return out;
+}
+
 /// @brief True when @p s starts with @p prefix and ends with @p suffix, with something between.
 bool framed(const std::string& s, const std::string& prefix, const std::string& suffix)
 {
@@ -415,7 +423,7 @@ void SystemApplier::apply_wifi(const Files& wanted)
         const std::vector<std::string> changed = sync(kZionNetDir, k.first, ".conf", wanted);
         auto unit = [&](const std::string& file) {
             const size_t p = std::strlen(k.first);
-            return k.second + file.substr(p, file.size() - p - std::strlen(".conf")) + ".service";
+            return k.second + unit_instance(file.substr(p, file.size() - p - std::strlen(".conf"))) + ".service";
         };
         for (const auto& name : changed) (wanted.count(std::string(kZionNetDir) + "/" + name) ? restart : stop).push_back(unit(name));
         if (!unsure_) continue;
