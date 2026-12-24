@@ -151,11 +151,12 @@ CommandTable build_istate_table(IstateCore* core)
            }});
     t.add({"time-policy", "current time policy and lock state", {}, [core](const std::string&) {
                JValue o = JValue::object();
-               o.set("source", JValue(core->time_policy().current_source));
-               o.set("locked", JValue(core->time_policy().locked));
-               o.set("offset_ms", JValue(core->time_policy().offset_ms));
+               const auto policy = core->time_policy();
+               o.set("source", JValue(policy.current_source));
+               o.set("locked", JValue(policy.locked));
+               o.set("offset_ms", JValue(policy.offset_ms));
                JValue prio = JValue::array();
-               for (const auto& s : core->time_policy().source_priority) prio.push(JValue(s));
+               for (const auto& s : policy.source_priority) prio.push(JValue(s));
                o.set("source_priority", prio);
                return CommandResult::good(o.dump());
            }});

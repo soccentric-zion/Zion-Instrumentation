@@ -26,6 +26,7 @@
  */
 
 #pragma once
+#include <atomic>
 #include <mutex>
 #include <deque>
 #include <functional>
@@ -200,11 +201,13 @@ class Logger
     /// @param l New level for that source.
     void set_source_level(const std::string& source, LogLevel l)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         source_levels_[source] = l;
     }
     /// @brief Remove all per-source level overrides.
     void clear_source_levels()
     {
+        std::lock_guard<std::mutex> lk(mu_);
         source_levels_.clear();
     }
 
@@ -215,6 +218,7 @@ class Logger
     /// @brief Remove all per-source rate limits.
     void clear_rate_limits()
     {
+        std::lock_guard<std::mutex> lk(mu_);
         rate_limits_.clear();
     }
 
@@ -285,7 +289,8 @@ class Logger
   private:
     ISink* sink_; ///< Destination for accepted records.
     TimeSource* ts_; ///< Clock for record timestamps.
-    LogLevel level_ = LogLevel::Info; ///< Global level threshold.
+    std::atomic<LogLevel> level_{LogLevel::Info}; ///< Global level threshold.
+    std::mutex mu_; ///< Guards the maps below: levels and limits change while other threads log.
     std::map<std::string, LogLevel> source_levels_; ///< Per-source level overrides.
     /// @brief Per-source token-bucket state backing set_rate_limit().
     struct RateBucket
@@ -296,7 +301,7 @@ class Logger
     };
     std::map<std::string, RateBucket> rate_limits_; ///< Active per-source rate limits.
     std::map<std::string, uint64_t> suppressed_; ///< Suppressed-count summary state per source.
-    uint64_t dropped_ = 0; ///< Lifetime count of messages dropped by rate limiting.
+    std::atomic<uint64_t> dropped_{0}; ///< Lifetime count of messages dropped by rate limiting.
     /// @brief Monotonic seconds used for rate-limit bookkeeping.
     /// @return Monotonic seconds.
     double now_s();

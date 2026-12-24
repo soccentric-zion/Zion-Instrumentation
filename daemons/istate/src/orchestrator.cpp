@@ -336,13 +336,14 @@ Error Orchestrator::control(const std::string& name, const std::string& action)
 
 /// @brief Look up one spoke.
 /// @param name Spoke to look up.
-/// @return Pointer to the info, or NotFound.
-Result<const SpokeInfo*> Orchestrator::spoke(const std::string& name) const
+/// @return A copy of the info as it is now, or NotFound.
+Result<std::shared_ptr<const SpokeInfo>> Orchestrator::spoke(const std::string& name) const
 {
+    using R = Result<std::shared_ptr<const SpokeInfo>>;
     std::lock_guard<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
-    if (it == spokes_.end()) return Result<const SpokeInfo*>::fail(Errc::NotFound, "unknown spoke", name);
-    return Result<const SpokeInfo*>::good(&it->second);
+    if (it == spokes_.end()) return R::fail(Errc::NotFound, "unknown spoke", name);
+    return R::good(std::make_shared<const SpokeInfo>(it->second));
 }
 
 /// @brief True when every declared spoke is Ready.

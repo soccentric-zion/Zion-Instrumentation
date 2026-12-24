@@ -144,13 +144,12 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     // Liveness is a ping over each spoke's own channel; the answer arrives as
     // a pong in on_spoke_msg.
     orchestrator_.set_ping_fn([this](const std::string& daemon, uint64_t nonce) {
-        if (!relay_to_spoke_) return false;
         transport::GenericHubMsg m;
         m.has_command = true;
         m.command.set_op("liveness-ping");
         m.command.set_json_args("{\"nonce\":" + std::to_string(nonce) + "}");
         m.command.set_issued_by("istate");
-        return relay_to_spoke_(daemon, m);
+        return relay(daemon, m);
     });
     orchestrator_.declare_spokes(startup_order());
     orchestrator_.start_all();
@@ -176,10 +175,15 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
 /// @param default_yaml Image default YAML per daemon.
 void IstateCore::migrate_config(const std::map<std::string, std::string>& default_yaml)
 {
-    const std::string on_disk = pst_.schema_version();
+    std::string on_disk;
+    std::vector<std::string> added;
+    Error e = config_service_.exclusive([&] {
+        on_disk = pst_.schema_version();
+        if (on_disk == kConfigSchemaVersion) return Error::none();
+        added = pst_.migrate(default_yaml);
+        return pst_.set_schema_version(kConfigSchemaVersion);
+    });
     if (on_disk == kConfigSchemaVersion) return;
-    auto added = pst_.migrate(default_yaml);
-    Error e = pst_.set_schema_version(kConfigSchemaVersion);
     if (!e.ok()) log_.error("istate", "schema version write failed: " + e.str());
     log_.info("istate", "config migrated " + on_disk + " → " + kConfigSchemaVersion + ": " + std::to_string(added.size()) + " new keys");
     JValue ev = JValue::object();
@@ -273,11 +277,15 @@ void IstateCore::shutdown()
 /// @return Number of pending records re-stamped.
 size_t IstateCore::on_time_lock(const std::string& source, int64_t offset_ns)
 {
-    time_policy_.locked = true;
-    time_policy_.current_source = source;
-    // Reconciliation: spooled data, alarms, logs re-stamped; history never
-    // reordered (§4).
-    size_t n = reconciler_.reconcile(offset_ns, source);
+    size_t n = 0;
+    {
+        std::lock_guard<std::mutex> lk(time_mu_);
+        time_policy_.locked = true;
+        time_policy_.current_source = source;
+        // Reconciliation: spooled data, alarms, logs re-stamped; history never
+        // reordered (§4).
+        n = reconciler_.reconcile(offset_ns, source);
+    }
     log_.info("istate", "time lock via " + source + "; re-stamped " + std::to_string(n) + " records");
     return n;
 }
@@ -337,13 +345,13 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
     if (msg.type == "sample")
     {
         // monitord → telemetry relay (R1: all traffic through istate).
-        transport::GenericHubMsg relay;
-        relay.has_relay = true;
-        relay.relay.set_source_daemon(msg.daemon);
-        relay.relay.set_type("sample");
-        relay.relay.set_payload_json(msg.payload_json);
-        relay.relay.mutable_ts()->CopyFrom(msg.ts);
-        if (relay_to_spoke_) relay_to_spoke_("telemetry", relay);
+        transport::GenericHubMsg m;
+        m.has_relay = true;
+        m.relay.set_source_daemon(msg.daemon);
+        m.relay.set_type("sample");
+        m.relay.set_payload_json(msg.payload_json);
+        m.relay.mutable_ts()->CopyFrom(msg.ts);
+        (void)relay("telemetry", m);
         // HQ gets the aggregates telemetry makes of these, see "batch".
     }
     else if (msg.type == "fault")
@@ -370,7 +378,7 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
                 cmd.command.set_op("crash-report");
                 cmd.command.set_json_args("{}");
                 cmd.command.set_issued_by("istate");
-                if (relay_to_spoke_) relay_to_spoke_("logmanager", cmd);
+                (void)relay("logmanager", cmd);
             }
         }
     }
@@ -388,6 +396,17 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
         // Telemetry is the class dropped first when the spool is full (§11).
         outbox_.telemetry(msg.payload_json);
     }
+}
+
+/// @copydoc relay
+bool IstateCore::relay(const std::string& daemon, const transport::GenericHubMsg& m)
+{
+    std::shared_ptr<const RelayFn> f;
+    {
+        std::lock_guard<std::mutex> lk(relay_fn_mu_);
+        f = relay_fn_;
+    }
+    return f && *f && (*f)(daemon, m);
 }
 
 /// @brief Relay a command to a spoke, correlating the ack.
@@ -411,7 +430,7 @@ std::future<std::string> IstateCore::relay_command(const std::string& daemon, co
     transport::GenericHubMsg m;
     m.has_command = true;
     m.command = c;
-    if (relay_to_spoke_ && !relay_to_spoke_(daemon, m))
+    if (!relay(daemon, m))
     {
         std::lock_guard<std::mutex> lk(relay_mu_);
         // Gone already when the session ended meanwhile: on_spoke_gone() answered it.
@@ -459,7 +478,6 @@ void IstateCore::on_spoke_gone(const std::string& daemon)
 Result<JValue> IstateCore::call_spoke(const std::string& daemon, const std::string& op, const JValue& args, int timeout_s, const std::function<bool()>& keep_going)
 {
     using R = Result<JValue>;
-    if (!relay_to_spoke_) return R::fail(Errc::Unavailable, "the " + daemon + " daemon is not connected", op);
     common::Command cmd;
     cmd.set_op(op);
     cmd.set_json_args(args.dump());
@@ -538,7 +556,6 @@ void IstateCore::on_spoke_registration(const common::RegistrationRequest& req, b
 /// @param text Additional text.
 void IstateCore::raise_alarm(uint32_t alarm_id, const std::string& text)
 {
-    if (!relay_to_spoke_) return; // alarms not attached yet; nothing to do
     JValue args = JValue::object();
     args.set("id", JValue(double(alarm_id)));
     args.set("owner", JValue(std::string("istate")));
@@ -548,14 +565,13 @@ void IstateCore::raise_alarm(uint32_t alarm_id, const std::string& text)
     m.command.set_op("raise");
     m.command.set_json_args(args.dump());
     m.command.set_issued_by("istate");
-    (void)relay_to_spoke_("alarms", m);
+    (void)relay("alarms", m);
 }
 
 /// @brief Clear an istate-declared alarm through the relay.
 /// @param alarm_id Packed alarm identity.
 void IstateCore::clear_alarm(uint32_t alarm_id)
 {
-    if (!relay_to_spoke_) return;
     JValue args = JValue::object();
     args.set("id", JValue(double(alarm_id)));
     args.set("owner", JValue(std::string("istate")));
@@ -564,7 +580,7 @@ void IstateCore::clear_alarm(uint32_t alarm_id)
     m.command.set_op("clear");
     m.command.set_json_args(args.dump());
     m.command.set_issued_by("istate");
-    (void)relay_to_spoke_("alarms", m);
+    (void)relay("alarms", m);
 }
 
 /// @brief Push a daemon's current config over its session.
@@ -572,6 +588,7 @@ void IstateCore::clear_alarm(uint32_t alarm_id)
 /// @return False when the spoke has no open session.
 bool IstateCore::deliver_config(const std::string& daemon)
 {
+    std::lock_guard<std::mutex> one(deliver_mu_);
     // Taken before the document: what is loaded then contains the change.
     const std::string change = daemon == "networkd" ? config_service_.pending_change() : "";
     auto doc = config_service_.get(daemon);
@@ -607,7 +624,7 @@ bool IstateCore::deliver_config(const std::string& daemon)
     }
     // Noted first: the answer can arrive before the relay returns.
     if (!change.empty()) config_service_.change_delivered(change, rev);
-    const bool sent = relay_to_spoke_ && relay_to_spoke_(daemon, m);
+    const bool sent = relay(daemon, m);
     if (!sent && !change.empty()) config_service_.change_delivered(change, 0);
     return sent;
 }
@@ -733,7 +750,7 @@ std::string IstateCore::system_info_json() const
         sources.push(s);
     }
     o.set("time_sources", sources);
-    o.set("time_source", JValue(time_policy_.current_source));
+    o.set("time_source", JValue(time_policy().current_source));
 
     // Measured boot state, where the platform supports it (§10). Absence is
     // reported as absence rather than silently omitted, so HQ can tell an
@@ -778,8 +795,7 @@ Result<bool> IstateCore::system_reset(const std::string& actor)
     std::map<std::string, std::string> defaults;
     // Defaults come from the image set already registered with the wiring.
     if (default_provider_) defaults = default_provider_();
-    config_service_.drop_pending_change();
-    Error e = pst_.system_reset(defaults);
+    Error e = config_service_.reset([&] { return pst_.system_reset(defaults); });
     if (HqClient* hq = hq_.load()) hq->config().reset();
     // The spool's files went with state/; the pairing stays.
     Error spool = outbox_.reset();

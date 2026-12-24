@@ -944,7 +944,7 @@ class BackupHubImpl : public TypedHub<backup::BackupHub::Service, backup::Backup
     /// @return gRPC status.
     grpc::Status Snapshot(grpc::ServerContext*, const backup::SnapshotRequest*, backup::SnapshotReply* reply) override
     {
-        auto files = core_.config_backup().snapshot();
+        auto files = core_.config_snapshot();
         if (!files.ok()) return grpc::Status(grpc::StatusCode::INTERNAL, files.error.str());
         auto key = core_.config_backup().archive_key();
         if (!key.ok()) return grpc::Status(grpc::StatusCode::INTERNAL, key.error.str());

@@ -23,6 +23,7 @@
 
 #include "instr/common/timestamps.h"
 
+#include <atomic>
 #include <ctime>
 
 namespace instr
@@ -58,7 +59,7 @@ std::string SystemTimeSource::boot_id()
 /// @brief Next process-wide arrival-order sequence number (strictly increasing).
 uint64_t SystemTimeSource::next_seq()
 {
-    static uint64_t counter = 0;
+    static std::atomic<uint64_t> counter{0};
     return ++counter;
 }
 

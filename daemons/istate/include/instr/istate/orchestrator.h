@@ -159,6 +159,7 @@ class Orchestrator
     /// very much alive — which is the case this exists to catch.
     void set_ping_fn(std::function<bool(const std::string& daemon, uint64_t nonce)> f)
     {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
         send_ping_ = std::move(f);
     }
     /// @brief A spoke answered a ping.
@@ -170,6 +171,7 @@ class Orchestrator
     /// @param f Synchronous probe (true = alive).
     void set_probe_fn(const std::string& name, std::function<bool()> f)
     {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
         probes_[name] = std::move(f);
     }
     /// @brief One liveness event.
@@ -188,6 +190,7 @@ class Orchestrator
     /// @param names Daemons required_live() checks.
     void set_required(const std::vector<std::string>& names)
     {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
         required_ = names;
     }
     /// @brief True while every required daemon is attached and answering.
@@ -202,17 +205,11 @@ class Orchestrator
     /// @return ok() once systemd accepted the request, or why it was refused.
     Error control(const std::string& name, const std::string& action);
 
-    /// @brief All managed spokes.
-    /// @return All managed spokes.
-    const std::map<std::string, SpokeInfo>& spokes() const
-    {
-        return spokes_;
-    }
     /// @brief Look up one spoke.
     /// @param f Event sink (kind, detail).
     /// @param name Spoke to look up.
-    /// @return Pointer to the info, or NotFound.
-    Result<const SpokeInfo*> spoke(const std::string& name) const;
+    /// @return A copy of the info as it is now, or NotFound.
+    Result<std::shared_ptr<const SpokeInfo>> spoke(const std::string& name) const;
     /// @brief True when every declared spoke is Ready.
     /// @return True when every declared spoke is Ready.
     bool all_ready() const;
@@ -231,6 +228,7 @@ class Orchestrator
     /// @param f Event sink (kind, detail).
     void set_event_sink(std::function<void(const std::string& kind, const std::string& detail)> f)
     {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
         event_sink_ = std::move(f);
     }
 

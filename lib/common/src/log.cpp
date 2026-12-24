@@ -226,6 +226,7 @@ double Logger::now_s()
 /// @param max_per_s Allowed message rate; surplus is suppressed.
 void Logger::set_rate_limit(const std::string& source, double max_per_s)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     rate_limits_[source] = RateBucket{max_per_s, now_s(), max_per_s};
 }
 
@@ -236,9 +237,10 @@ void Logger::set_rate_limit(const std::string& source, double max_per_s)
 /// @param fields Optional structured key=value pairs (secret keys redacted).
 void Logger::log(LogLevel lvl, const std::string& source, const std::string& msg, const std::map<std::string, std::string>& fields)
 {
+    std::unique_lock<std::mutex> lk(mu_);
     // Effective level: per-source override, else global.
     auto it = source_levels_.find(source);
-    LogLevel eff = (it != source_levels_.end()) ? it->second : level_;
+    LogLevel eff = (it != source_levels_.end()) ? it->second : level_.load();
     if (lvl < eff) return;
 
     // Rate limiting per source (token bucket refill).
@@ -271,6 +273,7 @@ void Logger::log(LogLevel lvl, const std::string& source, const std::string& msg
             suppressed_.erase(source);
         }
     }
+    lk.unlock(); // a sink has its own lock
 
     LogRecord r;
     r.level = lvl;

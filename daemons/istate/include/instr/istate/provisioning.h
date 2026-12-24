@@ -28,6 +28,7 @@
  */
 
 #pragma once
+#include <mutex>
 #include <string>
 
 #include "instr/common/error.h"
@@ -78,11 +79,13 @@ class Provisioner
     /// @brief Current lifecycle state.
     State state() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return state_;
     }
     /// @brief The established identity.
-    const DeviceIdentity& identity() const
+    DeviceIdentity identity() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return identity_;
     }
 
@@ -94,6 +97,7 @@ class Provisioner
   private:
     PstStore& pst_;                ///< /pst store (not owned).
     platform::IPlatform& plat_;     ///< Board identity and entropy (not owned).
+    mutable std::mutex mu_;        ///< Guards the two below: handlers may ask while the device still starts.
     State state_ = State::Virgin;  ///< Lifecycle state.
     DeviceIdentity identity_;      ///< Established identity.
 };

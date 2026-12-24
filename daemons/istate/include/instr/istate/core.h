@@ -198,10 +198,11 @@ class IstateCore
         double lock_quality = 0;      ///< 0..1 confidence.
         bool locked = false;          ///< Any source disciplined.
     };
-    /// @brief Time-policy state access.
-    /// @return Time-policy state access.
-    TimePolicyState& time_policy()
+    /// @brief Current time policy.
+    /// @return A copy of the state.
+    TimePolicyState time_policy() const
     {
+        std::lock_guard<std::mutex> lk(time_mu_);
         return time_policy_;
     }
     /// @brief Called when a time source acquires lock: re-stamp spooled data (§4).
@@ -209,12 +210,6 @@ class IstateCore
     /// @param offset_ns Wall-clock correction in nanoseconds.
     /// @return Number of pending records re-stamped.
     size_t on_time_lock(const std::string& source, int64_t offset_ns);
-    /// @brief Wall-clock reconciler access.
-    /// @return Wall-clock reconciler access.
-    TimeReconciler& reconciler()
-    {
-        return reconciler_;
-    }
 
     /// @brief Northbound ingest from spokes.
     ///
@@ -262,7 +257,8 @@ class IstateCore
     /// @param f Relay callback (daemon, message) → bool.
     void set_relay_fn(RelayFn f)
     {
-        relay_to_spoke_ = std::move(f);
+        std::lock_guard<std::mutex> lk(relay_fn_mu_);
+        relay_fn_ = std::make_shared<const RelayFn>(std::move(f));
     }
     /// @brief Image default YAML provider (used for seeding + system reset).
     /// @param f Image defaults provider.
@@ -369,6 +365,12 @@ class IstateCore
     {
         return config_backup_;
     }
+    /// @brief The configuration of every daemon at one moment, for a backup.
+    /// @return The files, or an error.
+    Result<ConfigBackup::Files> config_snapshot() const
+    {
+        return config_service_.exclusive([this] { return config_backup_.snapshot(); });
+    }
     /// @brief Store documents from HQ, all or none, and hand them to their daemons.
     /// @param documents YAML by daemon.
     /// @return What happened.
@@ -429,6 +431,11 @@ class IstateCore
     }
 
   private:
+    /// @brief Send a message to a spoke.
+    /// @param daemon Spoke to send to.
+    /// @param m The message.
+    /// @return False when it has no open session, or the servers do not run yet.
+    bool relay(const std::string& daemon, const transport::GenericHubMsg& m);
     /// @brief Report what became of a change, and push the previous config when it was undone.
     void change_event(const ConfigService::ChangeEvent& ev);
     /// @brief Bring an older configuration up to this release's schema.
@@ -453,10 +460,12 @@ class IstateCore
     std::function<bool()> hq_online_;  ///< Guarded by relay_mu_.
     ConfigService config_service_;     ///< Config get/set/verify.
     AuditLog audit_;                   ///< Audit trail.
+    mutable std::mutex time_mu_;       ///< Guards reconciler_ and time_policy_.
     TimeReconciler reconciler_;        ///< Wall-clock reconciliation.
     TimePolicyState time_policy_;      ///< Current time policy.
 
     std::string undone_at_start_;      ///< Change that was pending when power was lost.
+    std::mutex deliver_mu_;            ///< One delivery at a time: the last one sent holds the newest document.
     mutable std::mutex config_mu_;     ///< Guards config_revisions_/config_acks_.
     std::map<std::string, uint64_t> config_revisions_;    ///< Delivered revision per daemon.
     std::map<std::string, ConfigAckState> config_acks_;   ///< Last ack per daemon.
@@ -467,8 +476,9 @@ class IstateCore
     std::vector<std::string> capabilities_;       ///< Board capability manifest.
     ///< Conditions found during boot, before the Alarms daemon has attached.
     std::vector<std::pair<uint32_t, std::string>> pending_alarms_;
-    bool observed_clean_shutdown_ = false;   ///< Result of the marker check at boot.
-    RelayFn relay_to_spoke_;           ///< Hub-message relay into spoke sessions.
+    std::atomic<bool> observed_clean_shutdown_{false};   ///< Result of the marker check at boot.
+    std::mutex relay_fn_mu_;           ///< Guards relay_fn_: the servers install it when spokes may already be connected.
+    std::shared_ptr<const RelayFn> relay_fn_;   ///< Hub-message relay into spoke sessions.
     std::function<std::map<std::string, std::string>()> default_provider_;   ///< Image defaults provider.
     std::atomic<bool> closing_{false};   ///< shutdown() began: spoke calls end at once.
     UpdateService updates_{*this};     ///< OS updates.

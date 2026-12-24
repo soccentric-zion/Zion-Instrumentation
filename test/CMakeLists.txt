@@ -115,6 +115,10 @@ target_link_libraries(integration_power_logs PRIVATE instr_istate_lib instr_ota_
 target_compile_definitions(integration_power_logs PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_power_logs)
 
+add_executable(integration_threads integration/threads.cpp)
+target_link_libraries(integration_threads PRIVATE instr_istate_lib)
+gtest_discover_tests(integration_threads)
+
 add_executable(integration_backup integration/backup.cpp)
 target_link_libraries(integration_backup PRIVATE instr_istate_lib instr_backup_lib)
 target_compile_definitions(integration_backup PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")

@@ -47,7 +47,7 @@ const char* Provisioner::state_name(State s) const
 /// @copydoc Provisioner::establish_identity
 Error Provisioner::establish_identity()
 {
-    DeviceIdentity known;
+    DeviceIdentity id, known;
     std::string stored;
     if (auto text = pst_.read_protected(kDeviceId); text.ok())
     {
@@ -64,12 +64,12 @@ Error Provisioner::establish_identity()
     auto board = plat_.read_factory_identity();
     if (board.ok())
     {
-        identity_ = DeviceIdentity{board->serial, board->hw_revision, board->board_variant, false};
+        id = DeviceIdentity{board->serial, board->hw_revision, board->board_variant, false};
         // The carrier can fail to answer on its own.
-        if (identity_.board_variant.empty() && known.serial == identity_.serial) identity_.board_variant = known.board_variant;
+        if (id.board_variant.empty() && known.serial == id.serial) id.board_variant = known.board_variant;
     }
     else if (!known.serial.empty())
-        identity_ = known;
+        id = known;
     else
     {
         if (!plat_.entropy_available()) return Error::make(Errc::Unavailable, "no entropy for a device id", "identity");
@@ -77,24 +77,22 @@ Error Provisioner::establish_identity()
         if (Error e = crypto::random_bytes(raw, sizeof raw); !e.ok()) return e;
         char hex[2 * sizeof raw + 1];
         for (size_t i = 0; i < sizeof raw; ++i) std::snprintf(hex + 2 * i, 3, "%02x", raw[i]);
-        identity_ = DeviceIdentity{std::string("gen-") + hex, "", "", true};
+        id = DeviceIdentity{std::string("gen-") + hex, "", "", true};
     }
 
     JValue o = JValue::object();
-    o.set("serial", JValue(identity_.serial));
-    o.set("hw_revision", JValue(identity_.hw_revision));
-    o.set("board", JValue(identity_.board_variant));
-    o.set("generated", JValue(identity_.generated));
+    o.set("serial", JValue(id.serial));
+    o.set("hw_revision", JValue(id.hw_revision));
+    o.set("board", JValue(id.board_variant));
+    o.set("generated", JValue(id.generated));
     if (o.dump() != stored)
     {
         Error e = pst_.write_protected(kDeviceId, o.dump());
         // An id that changes with every boot is worse than none.
-        if (!e.ok() && identity_.generated)
-        {
-            identity_ = DeviceIdentity();
-            return e;
-        }
+        if (!e.ok() && id.generated) return e;
     }
+    std::lock_guard<std::mutex> lk(mu_);
+    identity_ = id;
     state_ = State::Operational;
     return Error::none();
 }
