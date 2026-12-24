@@ -40,6 +40,7 @@ namespace istate
 /// @param ts Clock for stamping.
 void EventTimeline::append(const std::string& kind, const std::string& actor, const std::string& detail_json, TimeSource& ts)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     TimelineRecord ev;
     ev.seq = next_seq_++;
     ev.ts.mono_ns = ts.mono_ns();
@@ -61,6 +62,7 @@ void EventTimeline::append(const std::string& kind, const std::string& actor, co
 std::vector<TimelineRecord> EventTimeline::since(uint64_t seq) const
 {
     std::vector<TimelineRecord> out;
+    std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : events_)
         if (e.seq > seq) out.push_back(e);
     return out;
@@ -123,6 +125,7 @@ NorthboundSpool::NorthboundSpool(IFileSystem& fs, const SpoolConfig& cfg, Budget
 /// @return ok() when the store opened.
 Error NorthboundSpool::open()
 {
+    std::lock_guard<std::mutex> lk(mu_);
     return spool_.open();
 }
 
@@ -133,6 +136,7 @@ Error NorthboundSpool::open()
 /// @return True when accepted.
 Result<bool> NorthboundSpool::enqueue(SpoolPriority prio, const std::string& payload, uint64_t mono_ns)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     // Budget enforcement before the write: alarm before the limit (§6).
     if (budgets_)
     {
@@ -158,7 +162,17 @@ Result<bool> NorthboundSpool::enqueue(SpoolPriority prio, const std::string& pay
 NorthboundSpool::DrainReport NorthboundSpool::drain(const std::function<bool(const DiskSpool::Entry&)>& send, size_t max_batch)
 {
     DrainReport rep;
-    auto records = spool_.peek(max_batch);
+    std::vector<DiskSpool::Entry> records;
+    auto dropped = [this] {
+        const auto& s = spool_.stats();
+        return s.dropped_telemetry + s.dropped_logref + s.dropped_event;
+    };
+    uint64_t before = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        records = spool_.peek(max_batch);
+        before = dropped();
+    }
     for (const auto& r : records)
     {
         // HQ backpressure honoured: a false return pauses the drain (§11).
@@ -170,7 +184,11 @@ NorthboundSpool::DrainReport NorthboundSpool::drain(const std::function<bool(con
         ++rep.sent;
     }
     // Only the entries HQ acked are removed; a paused drain retains the rest.
-    if (rep.sent > 0) spool_.pop_front(rep.sent);
+    std::lock_guard<std::mutex> lk(mu_);
+    // A full spool may have evicted some of them meanwhile. Counting every
+    // eviction as one of ours can only send a record twice, never lose one.
+    const uint64_t evicted = dropped() - before;
+    if (rep.sent > evicted) spool_.pop_front(size_t(rep.sent - evicted));
     // Drop counters are cumulative spool statistics, not per-drain figures.
     const auto& st = spool_.stats();
     rep.dropped_telemetry = st.dropped_telemetry;

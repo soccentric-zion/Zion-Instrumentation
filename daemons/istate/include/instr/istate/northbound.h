@@ -28,6 +28,7 @@
  */
 
 #pragma once
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <map>
@@ -74,8 +75,9 @@ class EventTimeline
     void append(const std::string& kind, const std::string& actor, const std::string& detail_json, TimeSource& ts);
     /// @brief Retained events, oldest first.
     /// @return Retained events, oldest first.
-    const std::deque<TimelineRecord>& events() const
+    std::deque<TimelineRecord> events() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return events_;
     }
     /// @brief Events with sequence greater than @p seq.
@@ -85,10 +87,12 @@ class EventTimeline
     /// @brief Events currently retained.
     size_t size() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return events_.size();
     }
 
   private:
+    mutable std::mutex mu_;               ///< Guards everything below: hub, console and main threads append.
     std::deque<TimelineRecord> events_;   ///< Retained events, oldest first.
     size_t max_events_;                   ///< Event bound.
     uint64_t next_seq_ = 1;               ///< Next sequence number.
@@ -163,18 +167,21 @@ class NorthboundSpool
     DrainReport drain(const std::function<bool(const DiskSpool::Entry&)>& send, size_t max_batch);
     /// @brief Lifetime spool statistics.
     /// @return Lifetime spool statistics.
-    const DiskSpool::Stats& stats() const
+    DiskSpool::Stats stats() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return spool_.stats();
     }
     /// @brief Records currently spooled.
     size_t size() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return spool_.size();
     }
 
   private:
     IFileSystem& fs_;            ///< Storage backend.
+    mutable std::mutex mu_;      ///< Guards spool_; not held while sending.
     DiskSpool spool_;            ///< Backing spool.
     BudgetManager* budgets_;     ///< Budget enforcement (may be null in tests).
 };
@@ -265,7 +272,7 @@ class HqSession
     }
 
   private:
-    State state_ = State::Disconnected;   ///< Current state.
+    std::atomic<State> state_{State::Disconnected};   ///< Current state.
     JitteredBackoff backoff_;             ///< Reconnect backoff sequence.
 };
 

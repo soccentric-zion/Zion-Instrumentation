@@ -21,7 +21,10 @@
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
+#include <atomic>
+#include <chrono>
 #include <set>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -312,4 +315,75 @@ TEST(ChangeGuard, ReportsHoldNoSecrets)
     EXPECT_EQ(d.core->config_service().drift_report_json("networkd").find("topsecret"), std::string::npos);
     EXPECT_NE(without_secrets(*d.core->config_service().get("networkd")).to_yaml().find("********"), std::string::npos);
     EXPECT_NE(d.core->config_service().get("networkd")->to_yaml().find("topsecret"), std::string::npos);
+}
+
+/// @brief Spokes, the web page, the console and the main loop call in at the same time. Meant for the tsan preset.
+TEST(ChangeGuard, SurvivesConcurrentCallers)
+{
+    char dir[] = "/tmp/zion-guard-XXXXXX";
+    ASSERT_NE(::mkdtemp(dir), nullptr);
+    {
+        NativeFileSystem fs;
+        platform::SimulatedPlatform plat;
+        SystemTimeSource ts;
+        MemorySink sink;
+        Logger log(sink, ts);
+        IstateOptions o;
+        o.pst_root = std::string(dir) + "/pst";
+        o.run_dir = std::string(dir) + "/run";
+        IstateCore core(o, fs, plat, ts, log);
+        std::atomic<uint64_t> revision{0};
+        core.set_relay_fn([&](const std::string& daemon, const transport::GenericHubMsg& m) {
+            if (daemon == "networkd" && m.has_config) revision = m.config.revision();
+            return true;
+        });
+        core.boot({{"networkd", kBase}});
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> threads;
+        threads.emplace_back([&] {
+            for (int i = 0; !stop; ++i)
+            {
+                auto r = core.config_service().set("networkd", i % 2 ? kStatic : "hostname: x\ninterfaces:\n  - {name: end0, type: ethernet}\n", Origin::Local, false);
+                core.config_changed("networkd");
+                (void)core.deliver_config("networkd");
+                (void)core.confirm_change(r.change_id, "op");
+                core.timeline().append("config_change", "op", "{}", ts); // as SetConfig does
+                core.audit().append("op", "configuration-ui", "config_set", "{}", ts);
+                core.audit().persist();
+                core.push_event_to_spool("{}");
+            }
+        });
+        threads.emplace_back([&] {
+            while (!stop)
+            {
+                transport::GenericSpokeMsg m;
+                m.daemon = "networkd";
+                m.type = "config_ack";
+                m.payload_json = "{\"revision\":" + std::to_string(revision.load()) + ",\"applied\":true}";
+                core.on_spoke_msg(m);
+                m.type = "config_request";
+                core.on_spoke_msg(m);
+            }
+        });
+        threads.emplace_back([&] {
+            while (!stop)
+            {
+                (void)core.timeline().since(0);
+                (void)core.audit().entries();
+                (void)core.budgets_json();
+                (void)core.northbound_spool().size();
+                core.push_event_to_spool("{}");
+                core.audit().append("a", "b", "c", "{}", ts);
+            }
+        });
+        threads.emplace_back([&] {
+            while (!stop) core.tick_changes();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        stop = true;
+        for (auto& t : threads) t.join();
+        EXPECT_TRUE(core.config_service().get("networkd").ok());
+        EXPECT_GT(revision.load(), 0u);
+    }
+    NativeFileSystem().remove(dir, true);
 }

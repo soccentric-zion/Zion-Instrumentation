@@ -29,6 +29,7 @@
 
 #pragma once
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -100,6 +101,7 @@ class BudgetManager
     /// @param bytes Current usage in bytes.
     void record_usage(const std::string& consumer, uint64_t bytes)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         usage_[consumer] = bytes;
     }
     /// @brief A consumer's recorded usage (0 when unregistered).
@@ -107,6 +109,7 @@ class BudgetManager
     /// @return Recorded usage in bytes (0 when unregistered).
     uint64_t usage(const std::string& consumer) const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         auto it = usage_.find(consumer);
         return it == usage_.end() ? 0 : it->second;
     }
@@ -130,6 +133,7 @@ class BudgetManager
     IFileSystem& fs_;                        ///< Storage backend.
     std::string root_;                       ///< /pst root.
     std::map<std::string, Budget> budgets_;   ///< Configured budgets.
+    mutable std::mutex mu_;                  ///< Guards usage_; the budgets are set before any thread starts.
     std::map<std::string, uint64_t> usage_;   ///< Recorded usage per consumer.
 };
 

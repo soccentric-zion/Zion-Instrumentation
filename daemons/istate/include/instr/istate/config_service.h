@@ -77,8 +77,9 @@ class AuditLog
     void append(const std::string& actor, const std::string& source, const std::string& action, const std::string& detail_json, TimeSource& ts);
     /// @brief In-memory entries, oldest first.
     /// @return In-memory entries, oldest first.
-    const std::deque<AuditEntry>& entries() const
+    std::deque<AuditEntry> entries() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return entries_;
     }
     /// @brief Persist the log atomically.
@@ -90,6 +91,7 @@ class AuditLog
 
   private:
     IFileSystem& fs_;                 ///< Storage backend.
+    mutable std::mutex mu_;           ///< Guards everything below: hub and console threads append.
     std::string path_;                ///< Audit file path.
     size_t max_entries_;              ///< Entry bound (oldest dropped).
     std::deque<AuditEntry> entries_;   ///< Retained entries.

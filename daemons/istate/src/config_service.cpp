@@ -43,6 +43,7 @@ namespace istate
 /// @param ts Clock for stamping.
 void AuditLog::append(const std::string& actor, const std::string& source, const std::string& action, const std::string& detail_json, TimeSource& ts)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     AuditEntry e;
     e.seq = next_seq_++;
     e.wall_unix_s = ts.wall_ns() / 1'000'000'000ll;
@@ -57,6 +58,7 @@ void AuditLog::append(const std::string& actor, const std::string& source, const
 /// @brief Persist the audit log atomically.
 Error AuditLog::persist()
 {
+    std::lock_guard<std::mutex> lk(mu_);
     std::string text;
     for (const auto& e : entries_) { text += std::to_string(e.seq) + "\t" + std::to_string(e.wall_unix_s) + "\t" + e.actor + "\t" + e.source + "\t" + e.action + "\t" + e.detail_json + "\n"; }
     return AtomicFile::write(fs_, path_, text);
@@ -65,6 +67,7 @@ Error AuditLog::persist()
 /// @brief Load the audit log from disk.
 Error AuditLog::load()
 {
+    std::lock_guard<std::mutex> lk(mu_);
     auto txt = fs_.read(path_);
     if (!txt.ok()) return Error::none();
     entries_.clear();
