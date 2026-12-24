@@ -240,6 +240,27 @@ TEST(IntegrationReset, SystemResetWipesKeepsFactoryAndReseeds)
     // Factory reset is gated.
     auto denied = h.core->factory_reset("bob", "wrong");
     EXPECT_FALSE(denied.ok());
+    EXPECT_FALSE(h.core->pst().factory_reset_ordered());
+    h.core->shutdown();
+}
+
+/// @brief A factory reset is stored first; the restart follows once the answer is out.
+TEST(IntegrationReset, FactoryResetOrdersAndRestarts)
+{
+    Harness h;
+    h.core->boot(h.defaults());
+    auto restarting = [&] {
+        const auto& u = h.plat.started_units();
+        return std::count(u.begin(), u.end(), "reboot.target");
+    };
+    ASSERT_TRUE(h.core->factory_reset("alice", "FACTORY-RESET").ok());
+    EXPECT_TRUE(h.core->pst().factory_reset_ordered());
+    h.core->tick_changes();
+    EXPECT_EQ(restarting(), 0);
+    h.ts.mono += 4ull * 1'000'000'000ull;
+    h.core->tick_changes();
+    h.core->tick_changes();
+    EXPECT_EQ(restarting(), 1);
     h.core->shutdown();
 }
 

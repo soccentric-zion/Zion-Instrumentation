@@ -15,6 +15,7 @@ for d in istate networkd monitord hardware faults alarms logmanager telemetry ot
 done
 for t in "$B"/tools/*_ctrl; do install -m 0755 "$t" /usr/bin/; done
 install -m 0644 "$S"/system/systemd/*.service /usr/lib/systemd/system/
+install -D -m 0755 "$S/system/libexec/instr-factory-reset" /usr/libexec/instr-factory-reset
 install -D -m 0644 "$S/system/sysusers.d/instrumentation.conf" /etc/sysusers.d/instrumentation.conf
 install -D -m 0644 "$S/system/tmpfiles.d/instrumentation.conf" /usr/lib/tmpfiles.d/instrumentation.conf
 if [ -d "$S/system/polkit-1" ]; then

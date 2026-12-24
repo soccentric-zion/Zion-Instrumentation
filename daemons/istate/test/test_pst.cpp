@@ -128,17 +128,16 @@ TEST(PstStore, SystemResetWipesSystemAndStateKeepsFactoryBackup)
     EXPECT_EQ((*doc).get_int("interval"), 5); // reseeded from image defaults
 }
 
-/// @brief Factory reset wipes everything.
-TEST(PstStore, FactoryResetWipesEverything)
+/// @brief A factory reset is ordered and removes nothing by itself: root does, at the next boot.
+TEST(PstStore, FactoryResetIsOrdered)
 {
     PstFixture f;
     f.pst.mount();
     f.pst.seed_defaults(f.defaults);
-    f.fs.write("/pst/factory/identity/identity.yaml", "serial: X\n");
-    EXPECT_TRUE(f.pst.factory_reset().ok());
-    EXPECT_FALSE(f.fs.exists("/pst/factory/identity/identity.yaml"));
-    EXPECT_FALSE(f.fs.exists("/pst/system/.schema-version")); // reseeded on next boot
-    EXPECT_FALSE(f.fs.exists("/pst/system/istate"));
+    EXPECT_FALSE(f.pst.factory_reset_ordered());
+    EXPECT_TRUE(f.pst.order_factory_reset().ok());
+    EXPECT_TRUE(f.pst.factory_reset_ordered());
+    EXPECT_TRUE(f.fs.exists("/pst/system/istate/config.yaml"));
 }
 
 /// @brief Budgets are enforced with the alarm line before the hard limit.

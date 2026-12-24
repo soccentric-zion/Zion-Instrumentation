@@ -107,6 +107,25 @@ Error DeviceOps::restore(const std::string& path)
     return core_.call_spoke("backup", "restore-data", args, 120).error;
 }
 
+Error DeviceOps::factory_reset(const std::string& actor)
+{
+    if (updating()) return Error::make(Errc::Busy, "an update is in progress", "factory reset");
+    Error e = core_.pst().order_factory_reset();
+    if (!e.ok()) return e;
+    core_.log().critical("istate", "FACTORY RESET ordered by " + actor + "; restarting");
+    restart_at_ns_ = core_.clock().mono_ns() + kRestartDelay;
+    return e;
+}
+
+void DeviceOps::tick()
+{
+    const uint64_t at = restart_at_ns_;
+    if (at == 0 || core_.clock().mono_ns() < at) return;
+    restart_at_ns_ = 0;
+    Error e = core_.platform().unit_start("reboot.target");
+    if (!e.ok()) core_.log().critical("istate", "cannot restart for the factory reset; it happens at the next restart: " + e.message);
+}
+
 UpdateReport DeviceOps::last_update() const
 {
     return flow_.last();

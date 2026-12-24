@@ -1,0 +1,32 @@
+#!/bin/sh
+# Second half of a factory reset (docs/backup-and-reset.md). istate leaves
+# /pst/system/.factory-reset and restarts the device; this runs as root before
+# anything uses /pst (instr-factory-reset.service).
+#
+# Kept: /pst/factory (identity), /pst/machine-id, /pst/ssh and whatever else
+# lies directly in /pst. Only contents are removed: the directories belong to
+# tmpfiles.d and keep their owners. The marker goes last, so a power cut in
+# between only means doing it again.
+set -eu
+pst=${1:-/pst}
+marker="$pst/system/.factory-reset"
+[ -f "$marker" ] || exit 0
+
+# Empty a directory; "$2" is an entry to keep. Links are removed, not followed.
+empty() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 0
+    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        [ "$e" = "${2:-}" ] || rm -rf -- "$e"
+    done
+}
+
+echo "factory reset: clearing settings, accounts, pairing, logs and backups"
+empty "$pst/webconfig"
+empty "$pst/backup"
+for d in "$pst"/state/*; do empty "$d"; done
+empty "$pst/system" "$marker"
+sync
+rm -f -- "$marker"
+sync
+echo "factory reset: done"

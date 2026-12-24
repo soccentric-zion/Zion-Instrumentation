@@ -100,6 +100,11 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     }
     // Clear it for this run: a crash now leaves no marker for the next boot.
     fs_.remove(clean_shutdown_marker_path(), false);
+    if (pst_.factory_reset_ordered())
+    {
+        log_.critical("istate", "an ordered factory reset did not happen during this boot: instr-factory-reset.service failed or is missing");
+        timeline_.append("reset", "istate", "{\"type\":\"factory\",\"ok\":false}", ts_);
+    }
     if (!undone_at_start_.empty()) change_event({undone_at_start_, "reverted", "the device restarted before the change was confirmed"});
     // 2. Virgin detection + default seeding.
     if (mount.virgin)
@@ -670,6 +675,7 @@ Error IstateCore::confirm_change(const std::string& change_id, const std::string
 /// @copydoc tick_changes
 void IstateCore::tick_changes()
 {
+    ops_.tick();
     if (config_service_.delivery_due()) (void)deliver_config("networkd");
     change_event(config_service_.check_change());
 }
@@ -808,7 +814,7 @@ Result<bool> IstateCore::system_reset(const std::string& actor)
     return Result<bool>::good(true);
 }
 
-/// @brief Factory reset: audit and wipe everything (explicitly gated).
+/// @brief Factory reset (explicitly gated): ordered now, done by a root unit during the restart that follows.
 /// @param actor Who requested the reset (audit).
 /// @param confirmation Required confirmation string.
 /// @return True when performed, or an error.
@@ -816,13 +822,8 @@ Result<bool> IstateCore::factory_reset(const std::string& actor, const std::stri
 {
     // Manufacturing operation only, explicitly gated (§6.1).
     if (confirmation != "FACTORY-RESET") return Result<bool>::fail(Errc::InvalidArgument, "factory reset requires explicit confirmation string FACTORY-RESET", "factory_reset");
-    config_service_.drop_pending_change();
-    Error e = pst_.factory_reset();
-    if (!e.ok()) return Result<bool>::fail(e);
-    audit_.append(actor, "local-console", "reset", "{\"type\":\"factory\"}", ts_);
-    audit_.persist();
-    log_.critical("istate", "FACTORY RESET performed by " + actor);
-    return Result<bool>::good(true);
+    Error e = ops_.factory_reset(actor);
+    return e.ok() ? Result<bool>::good(true) : Result<bool>::fail(e);
 }
 
 /// @brief Marker file path.

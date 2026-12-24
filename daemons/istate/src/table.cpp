@@ -141,7 +141,7 @@ CommandTable build_istate_table(IstateCore* core)
                auto r = core->system_reset("local-console");
                return r.ok() ? CommandResult::good(std::string("{\"reset\":true}")) : CommandResult::from_error(r.error);
            }});
-    t.add({"factory-reset", "factory reset (manufacturing only, explicitly gated)", {{"confirm", true, "must be 'FACTORY-RESET'"}}, [core](const std::string& args) {
+    t.add({"factory-reset", "factory reset: restarts the device and clears settings, pairing, accounts and backups", {{"confirm", true, "must be 'FACTORY-RESET'"}}, [core](const std::string& args) {
                auto a = args_object(args);
                if (!a.ok()) return CommandResult::from_error(a.error);
                auto r = core->factory_reset("local-console", (*a).get_string("confirm"));

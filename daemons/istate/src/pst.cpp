@@ -271,23 +271,17 @@ Error PstStore::system_reset(const std::map<std::string, std::string>& defaults)
     return seed_defaults(defaults);
 }
 
-/// @brief Factory reset: wipe everything (explicitly gated).
-Error PstStore::factory_reset()
+/// @brief Leave the order for a factory reset to the next boot.
+Error PstStore::order_factory_reset()
 {
-    // The caller gates this (ResetRequest.confirmation == "FACTORY-RESET").
-    Error e = clear_dir("system");
-    if (!e.ok()) return e;
-    e = clear_state();
-    if (!e.ok()) return e;
-    if (fs_.exists(path("factory")))
-    {
-        e = clear_dir("factory");
-        if (!e.ok()) return e;
-    }
-    (void)clear_dir("backup"); // private to the backup daemon on a device
     fs_.mkdirs(path("system"));
-    fs_.mkdirs(path("state/istate"));
-    return Error::none();
+    return AtomicFile::write(fs_, path(kFactoryResetMarker), "ordered\n");
+}
+
+/// @brief True while an ordered factory reset has not happened.
+bool PstStore::factory_reset_ordered() const
+{
+    return fs_.exists(path(kFactoryResetMarker));
 }
 
 } // namespace istate

@@ -22,6 +22,7 @@
  */
 
 #pragma once
+#include <atomic>
 #include "instr/istate/update_flow.h"
 
 namespace instr
@@ -77,8 +78,20 @@ class DeviceOps
     /// @param path The archive. The caller deletes it.
     /// @return ok(), or why nothing was changed.
     Error restore(const std::string& path);
+    /// @brief Factory reset: settings, HQ pairing, web accounts, logs and backups go; the identity stays.
+    ///
+    /// The order is stored and the device restarts kRestartDelay later, so that
+    /// the answer still gets out. Should the restart be refused, the reset
+    /// happens at the next one.
+    /// @param actor Who asked.
+    /// @return ok() once ordered, Busy during an update.
+    Error factory_reset(const std::string& actor);
+    /// @brief Restart for a factory reset when it is due. Called about once a second.
+    void tick();
 
   private:
+    static constexpr uint64_t kRestartDelay = 3'000'000'000ull;   ///< Nanoseconds.
+    std::atomic<uint64_t> restart_at_ns_{0};   ///< Monotonic time of the restart, 0 = none.
     IstateCore& core_;    ///< Hub core.
     UpdateFlow flow_;     ///< The update in progress.
 };

@@ -27,6 +27,8 @@
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -247,4 +249,44 @@ TEST(SystemFiles, IstateHasAServiceWatchdog)
     const std::string u = unit("istate");
     EXPECT_NE(u.find("\nWatchdogSec="), std::string::npos);
     EXPECT_NE(u.find("\nStartLimitAction=reboot\n"), std::string::npos);
+}
+
+/// @brief The root half of a factory reset: identity stays, everything else goes, links are not followed.
+TEST(FactoryReset, KeepsTheIdentityAndClearsTheRest)
+{
+    namespace fs = std::filesystem;
+    char tmpl[] = "/tmp/instr-reset-XXXXXX";
+    const std::string top = ::mkdtemp(tmpl), pst = top + "/pst";
+    auto put = [](const std::string& p) {
+        fs::create_directories(fs::path(p).parent_path());
+        std::ofstream(p) << "x";
+    };
+    const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + pst;
+    const std::vector<std::string> kept = {"/factory/identity/identity.yaml", "/factory/backup.key", "/machine-id", "/ssh/ssh_host_ed25519_key"};
+    const std::vector<std::string> cleared = {"/system/istate/hq-link.yaml", "/system/.schema-version", "/system/a b/c", "/webconfig/accounts.db", "/webconfig/.secret", "/webconfig/..odd", "/webconfig/setup-code", "/backup/backup-1.abk", "/state/istate/audit.log", "/state/logs/.x/y"};
+    for (const auto& v : {kept, cleared})
+        for (const auto& p : v) put(pst + p);
+    put(top + "/outside/file");
+    fs::create_directory_symlink(top + "/outside", pst + "/webconfig/link");
+    fs::create_directory_symlink(top + "/outside", pst + "/state/link");
+    fs::create_symlink("/nowhere", pst + "/system/dangling");
+
+    ASSERT_EQ(std::system(script.c_str()), 0);
+    for (const auto& p : cleared) EXPECT_TRUE(fs::exists(pst + p)) << p << " went without an order";
+
+    put(pst + "/system/.factory-reset");
+    ASSERT_EQ(std::system(script.c_str()), 0);
+    for (const auto& p : kept) EXPECT_TRUE(fs::exists(pst + p)) << p;
+    for (const char* d : {"/system", "/webconfig", "/backup", "/state/istate", "/state/logs"}) EXPECT_TRUE(fs::is_directory(pst + d) && fs::is_empty(pst + d)) << d;
+    EXPECT_TRUE(fs::exists(top + "/outside/file"));
+    fs::remove_all(top);
+}
+
+/// @brief The reset runs before every daemon and before the web UI.
+TEST(FactoryReset, UnitRunsFirst)
+{
+    const std::string u = slurp(std::string(REPO_ROOT) + "/system/systemd/instr-factory-reset.service");
+    for (const char* d : kDaemons) EXPECT_NE(u.find("instr-" + std::string(d) + ".service"), std::string::npos) << d;
+    for (const char* d : {"webconfigd", "zion-setup-code", "zion-ota-agent"}) EXPECT_NE(u.find(std::string(d) + ".service"), std::string::npos) << d;
+    EXPECT_NE(u.find("ConditionPathExists=/pst/system/.factory-reset\n"), std::string::npos);
 }

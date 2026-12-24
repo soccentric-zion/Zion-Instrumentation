@@ -1,0 +1,32 @@
+[Unit]
+Description=Zion factory reset, second half
+Documentation=file:///usr/share/doc/instrumentation/backup-and-reset.md
+ConditionPathExists=/pst/system/.factory-reset
+RequiresMountsFor=/pst
+Before=instr-istate.service instr-networkd.service instr-monitord.service instr-hardware.service instr-faults.service instr-alarms.service instr-logmanager.service instr-telemetry.service instr-ota.service instr-backup.service
+Before=webconfigd.service zion-setup-code.service zion-ota-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/instr-factory-reset
+# Deletes files of several users, nothing else.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+ReadWritePaths=/pst
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

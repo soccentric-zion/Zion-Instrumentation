@@ -51,6 +51,9 @@ namespace istate
 /// boot after an update migrates rather than silently running without them (§6, §7.9).
 inline constexpr const char* kConfigSchemaVersion = "1";
 
+/// @brief Order for instr-factory-reset.service, relative to /pst.
+inline constexpr const char* kFactoryResetMarker = "system/.factory-reset";
+
 /// @brief Per-consumer storage budgets (§6: spool, logs, OTA staging can never fill the partition and wedge the device).
 /// @param consumer Consumer recording usage.
 /// @param bytes Current usage in bytes.
@@ -195,9 +198,14 @@ class PstStore
     /// @param defaults Image defaults for reseeding system/.
     /// @return ok(), or the reset error.
     Error system_reset(const std::map<std::string, std::string>& defaults);
-    /// @brief Factory reset: everything; manufacturing operation only, explicitly gated.
-    /// @return ok(), or the reset error.
-    Error factory_reset();
+    /// @brief Order a factory reset (§6.1). It happens at the next boot.
+    ///
+    /// Most of /pst belongs to other users, the web accounts among them, so a
+    /// root unit does it (instr-factory-reset.service), before anything runs.
+    /// @return ok() once the order is stored.
+    Error order_factory_reset();
+    /// @brief True while an ordered factory reset has not happened.
+    bool factory_reset_ordered() const;
 
     /// @brief Absolute path of a relative path under the root.
     /// @param rel Path relative to the root.

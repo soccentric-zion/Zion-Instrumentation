@@ -42,3 +42,22 @@ them, or HQ was reachable before and is not afterwards, only the network setting
 go back. While a network change waits for its confirmation, a restore is refused.
 
 A daemon that is not in the archive keeps its configuration.
+
+## Factory reset
+
+| Cleared | Kept |
+|---|---|
+| `/pst/system` (settings, HQ pairing) | `/pst/factory` (identity, backup key) |
+| `/pst/webconfig` (web accounts, setup code) | `/pst/machine-id`, `/pst/ssh` |
+| `/pst/state/*` (logs, spools, audit log) | the running OS, `/home` |
+| `/pst/backup` | |
+
+`/pst/webconfig` belongs to Zion-Configuration and most state directories to
+other daemons, so istate does not delete them. It stores the order as
+`/pst/system/.factory-reset` and restarts the device three seconds later.
+`instr-factory-reset.service` (root, only when the order exists) then runs
+`/usr/libexec/instr-factory-reset` before any daemon and before
+`zion-setup-code.service`, which makes a new setup code. The order is deleted
+last: after a power cut the reset simply runs again. istate raises a critical log
+line if the order is still there when it starts. A reset is refused during an
+update. If the restart is refused, the reset happens at the next one.
