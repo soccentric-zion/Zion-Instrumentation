@@ -140,7 +140,8 @@ TEST_F(BackupStack, NetworkSettingsAreOnTrial)
     const std::string changed = network();
     ASSERT_NE(before, changed);
 
-    ASSERT_TRUE(core->ops().restore(out).ok());
+    const Error restored = core->ops().restore(out);
+    ASSERT_TRUE(restored.ok()) << restored.str();
     EXPECT_EQ(network(), before);
     EXPECT_FALSE(core->config_service().pending_change().empty());
     EXPECT_NE(core->ops().restore(out).message.find("waiting"), std::string::npos);

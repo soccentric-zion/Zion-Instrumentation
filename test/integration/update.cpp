@@ -273,6 +273,9 @@ TEST_F(Update, WaitsForTheMaintenanceWindow)
     ASSERT_TRUE(wait_until([&] { return device.reboots == 1; })) << s.phases() << s.last_detail();
 }
 
+/// @brief Longest wait for an install by the real agent: 5 to 13 s were seen on a busy machine.
+constexpr int kRealInstallMs = 60000;
+
 /// @brief The same against the real zion-ota-agent.
 TEST(RealAgentUpdate, UploadResumeInstall)
 {
@@ -294,7 +297,7 @@ TEST(RealAgentUpdate, UploadResumeInstall)
     EXPECT_EQ(r.version(), "2.0.0");
     auto a = s.action("install", r.package_id());
     ASSERT_TRUE(a.ok()) << a.message();
-    ASSERT_TRUE(wait_until([&] { return s.status().phase() == "awaiting-reboot"; })) << s.status().ShortDebugString();
+    ASSERT_TRUE(wait_until([&] { return s.status().phase() == "awaiting-reboot"; }, kRealInstallMs)) << s.status().ShortDebugString();
     st = s.status();
     EXPECT_EQ(st.slots(1).health(), "pending-boot");
     EXPECT_TRUE(st.slots(1).next_boot());
@@ -307,7 +310,7 @@ TEST(RealAgentUpdate, OrderedByHq)
     RealAgent device;
     UpdateStack s(device.target());
     ASSERT_TRUE(s.order(device.package("2.0.0", 3000000), "2.0.0").ok());
-    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; })) << s.phases() << s.last_detail();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; }, kRealInstallMs)) << s.phases() << s.last_detail();
     device.reboot_into("b", "trial", "2.0.0");
     s.power_cycle();
     ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases() << s.last_detail();
@@ -324,7 +327,7 @@ TEST(RealAgentUpdate, UnhealthySystemIsRolledBack)
     RealAgent device;
     UpdateStack s(device.target());
     ASSERT_TRUE(s.order(device.package("2.0.0", 300000), "2.0.0").ok());
-    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; })) << s.phases() << s.last_detail();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; }, kRealInstallMs)) << s.phases() << s.last_detail();
     device.reboot_into("b", "trial", "2.0.0");
     s.power_cycle();
     ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases() << s.last_detail();
