@@ -132,7 +132,7 @@ Messages: `InterfaceInfo`, `ConnectivityState`, `TunnelState`, `TimeState`, `Rem
 
 ## ota.proto (package `instr.ota`)
 
-Messages: `OtaEvent`, `OtaStatus`, `OtaSpokeFrame`, `OtaHubFrame`
+Messages: `OtaEvent`, `OtaStatus`, `OtaSpokeFrame`, `OtaHubFrame`, `PackageRequest`, `PackageData`
 
 ### service `OtaHub`
 
@@ -140,6 +140,7 @@ Messages: `OtaEvent`, `OtaStatus`, `OtaSpokeFrame`, `OtaHubFrame`
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
 | `Channel` | `stream OtaSpokeFrame` | `OtaHubFrame` | client-stream |
+| `FetchPackage` | `PackageRequest` | `PackageData` | server-stream |
 
 ## telemetry.proto (package `instr.telemetry`)
 

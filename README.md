@@ -187,7 +187,7 @@ telemetry batches, OTA progress, log tail), unary otherwise.
 | `alarms` | alarm state, escalation, X.733 fields; declared by applications, never inferred (R5) |
 | `logmanager` | journal and `app.log` collection, bundles, live tail |
 | `telemetry` | metrics, health score, northbound batches |
-| `ota` | update apply / confirm / rollback, canary |
+| `ota` | client of Zion-OTA-Agent: status, upload, install, reboot, confirm, rollback |
 | `backup` | encrypted snapshot/restore of /pst, device identity excluded |
 
 ### istate ↔ Configuration
@@ -284,7 +284,7 @@ full coverage, help and shell completion for free:
 ```bash
 istate_ctrl status | spokes | config-get --daemon monitord | timeline | budgets | audit
 alarm_ctrl list | raise id=0x1_04_1_0007 owner=app
-ota_ctrl status | apply-artifact | confirm | rollback | canary
+ota_ctrl status | inspect | install | cancel | reboot | confirm | rollback | discard
 backup_ctrl create | preview --name <archive> | restore --name <archive>
 network_ctrl status | ssh-open operator=alice ttl_s=600 | tunnel-status
 monitor_ctrl status | sample-once | wear

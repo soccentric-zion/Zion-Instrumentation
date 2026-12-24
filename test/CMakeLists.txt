@@ -78,6 +78,7 @@ add_dependencies(contract_protos protos_golden)
 target_link_libraries(contract_protos PRIVATE instr_common instr_istate_lib instr_protos)
 gtest_discover_tests(contract_protos)
 add_test(NAME contract_agent_proto COMMAND "${CMAKE_SOURCE_DIR}/tools/ci/check_agent_proto.sh")
+add_test(NAME contract_ota_agent_proto COMMAND "${CMAKE_SOURCE_DIR}/tools/ci/check_ota_agent_proto.sh")
 
 # ---- integration harness: hub + nine spokes + simulated platform on a
 # build host with no hardware (§12) ----
@@ -96,6 +97,12 @@ target_link_libraries(integration_topology PRIVATE
   instr_faults_lib instr_alarms_lib instr_logmanager_lib instr_telemetry_lib
   instr_ota_lib instr_backup_lib)
 gtest_discover_tests(integration_topology)
+
+# ---- OS updates end to end; $ZION_OTA_AGENT adds the real agent binary ----
+add_executable(integration_update integration/update.cpp)
+target_link_libraries(integration_update PRIVATE instr_istate_lib instr_ota_lib)
+target_compile_definitions(integration_update PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(integration_update)
 
 # ---- colocated applications (R5, §7.6, §7.8, §6.2): the app-facing surface
 # driven over a real socket against a live hub with alarms + telemetry ----

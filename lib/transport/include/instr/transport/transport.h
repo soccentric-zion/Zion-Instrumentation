@@ -428,6 +428,12 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     {
         on_register_ = std::move(f);
     }
+    /// @brief Install the callback for the end of a spoke's session.
+    /// @param f Called after the stream closed.
+    void set_session_end_fn(std::function<void()> f)
+    {
+        on_session_end_ = std::move(f);
+    }
     /// @brief The daemon identity this hub accepts registrations from.
     /// @return The accepted spoke identity.
     const std::string& daemon() const
@@ -507,6 +513,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
         cv_.notify_all();
         writer.join();
         registered_ = false;
+        if (on_session_end_) on_session_end_();
         return grpc::Status::OK;
     }
 
@@ -549,6 +556,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     std::atomic<bool> registered_{false}; ///< Current registration state.
     std::atomic<bool> refused_{false}; ///< Latched on a proto-version refusal.
     RegistrationFn on_register_; ///< Registration-reporting callback.
+    std::function<void()> on_session_end_; ///< Session-end callback.
 };
 
 // ---- istate ↔ HQ session client (HqPeer) ----

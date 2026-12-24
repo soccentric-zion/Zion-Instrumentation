@@ -45,6 +45,7 @@ build: $(IMAGE_DEP)
 
 test: build
 	tools/ci/check_agent_proto.sh
+	tools/ci/check_ota_agent_proto.sh
 	$(RUN) ctest --preset $(PRESET) --output-on-failure
 
 check-format: $(IMAGE_DEP)

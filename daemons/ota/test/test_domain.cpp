@@ -15,330 +15,350 @@
 // ============================================================================
 /**
  * @file daemons/ota/test/test_domain.cpp
- * @brief ota domain (REQ §12). Full lifecycle: receive → verify →
- *
- * stage → apply → confirm / auto-rollback; anti-rollback; maintenance
- * windows; resume; bandwidth limiter.
- *
+ * @brief ota domain tests (REQ §7.9, §12): policy, transfers with resume, installs, all against an agent on a real socket
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
-#include <openssl/evp.h>
-
 #include <gtest/gtest.h>
 
+#include "../../../test/support/fake_ota_agent.h"
+#include "instr/common/config.h"
 #include "instr/common/filesystem.h"
 #include "instr/common/json.h"
-#include "instr/ota/domain.h"
-#include "instr/platform/simulated.h"
+#include "instr/ota/daemon.h"
 
 using namespace instr;
 using namespace instr::ota;
-using namespace instr::ota::domain;
+using namespace instr_test;
 
-struct Fixture
+namespace
 {
-    SimulatedFileSystem fs;
-    platform::SimulatedPlatform plat;
-    ManualTimeSource ts;
-    OtaConfig cfg;
-    std::unique_ptr<OtaEngine> eng;
-    std::vector<OtaProgressEvent> events;
-    // What the install engine was asked to do. SWUpdate itself is never run
-    // here: the seam lets us assert the manager's half of the contract —
-    // which artifact, into which slot — without touching the host.
-    struct InstallCall
-    {
-        std::string artifact;
-        std::string slot;
-        std::string version;
-    };
-    std::vector<InstallCall> installs;
-    bool install_should_fail = false;
+/// @brief A package held in memory; may be told to break.
+struct MemoryPackage
+{
+    std::string data;                   ///< The package.
+    std::vector<uint64_t> opened;       ///< Offsets it was opened at.
+    uint64_t break_at = 0;              ///< The source fails here; 0 = never.
+    bool rewinds = true;                ///< False: opens once only.
 
-    /// @brief Provisions a temp store, simulated platform and stub installer for OTA tests.
-    Fixture()
+    struct Reader : PackageReader
     {
-        cfg.confirm_timeout_s = 600;
-        eng = std::make_unique<OtaEngine>(fs, plat, ts, cfg);
-        eng->set_install_fn([&](const std::string& artifact, const std::string& slot, const ArtifactManifest& m) -> Result<int> {
-            installs.push_back({artifact, slot, m.version});
-            if (install_should_fail) return Result<int>::fail(Errc::Io, "simulated swupdate failure", "install");
-            return Result<int>::good(0);
-        });
-        eng->set_event_sink([&](const OtaProgressEvent& e) { events.push_back(e); });
-        eng->set_enrollment_secret_provider([] { return std::string("enrollment-secret"); });
-        plat.set_factory_identity([]() {
-            platform::FactoryIdentity id;
-            id.serial = "SIM-1";
-            id.valid = true;
-            return id;
-        }());
+        MemoryPackage& p;
+        uint64_t at;
+        Reader(MemoryPackage& pkg, uint64_t offset) : p(pkg), at(offset)
+        {
+        }
+        Result<std::string> next() override
+        {
+            if (p.break_at && at >= p.break_at) return Result<std::string>::fail(Errc::Io, "download broke");
+            std::string c = p.data.substr(at, 10000);
+            at += c.size();
+            return Result<std::string>::good(c);
+        }
+    };
+    OtaCore::FetchFn fetch()
+    {
+        return [this](uint64_t offset) {
+            if (!rewinds && !opened.empty()) return Result<std::unique_ptr<PackageReader>>::fail(Errc::Io, "cannot repeat");
+            opened.push_back(offset);
+            return Result<std::unique_ptr<PackageReader>>::good(std::make_unique<Reader>(*this, offset));
+        };
     }
-    ArtifactManifest make_manifest(const std::string& body, const std::string& version)
+    UploadJob job() const
     {
-        ArtifactManifest m;
-        m.version = version;
-        m.sha256 = crypto::sha256(body).hex();
-        m.hmac = crypto::hmac_sha256("enrollment-secret", version + m.sha256).hex();
-        m.size_bytes = body.size();
-        return m;
+        UploadJob j;
+        j.filename = "os.swu";
+        j.size_bytes = data.size();
+        j.sha256 = crypto::sha256(data).hex();
+        return j;
     }
 };
+
+/// @brief The schema that ships.
+JValue schema()
+{
+    NativeFileSystem fs;
+    return *load_schema_text(*fs.read(std::string(REPO_ROOT) + "/schemas/ota.schema.json"));
+}
+
+struct Fixture : ::testing::Test
+{
+    TempDir dir;
+    FakeOtaAgent device{dir.path + "/agent.sock"};
+    SimulatedFileSystem fs;
+    ManualTimeSource ts;
+    StderrSink sink;
+    Logger log{sink, ts};
+    std::unique_ptr<AgentClient> client;
+    std::unique_ptr<OtaCore> core;
+    std::mutex mu;
+    std::vector<OtaProgressEvent> events;
+
+    void SetUp() override
+    {
+        restart();
+    }
+    void restart()
+    {
+        core.reset();
+        client = std::make_unique<AgentClient>(device.target());
+        core = std::make_unique<OtaCore>(fs, *client, ts, log, "/pst/state/ota");
+        core->set_event_sink([this](const OtaProgressEvent& e) {
+            std::lock_guard<std::mutex> lk(mu);
+            events.push_back(e);
+        });
+    }
+    std::vector<std::string> stages()
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<std::string> out;
+        for (const auto& e : events) out.push_back(e.stage);
+        return out;
+    }
+    bool saw(const std::string& stage)
+    {
+        const auto s = stages();
+        return std::find(s.begin(), s.end(), stage) != s.end();
+    }
+    void configure(const std::string& yaml)
+    {
+        auto d = ConfigDocument::parse(yaml, schema(), "test");
+        ASSERT_TRUE(d.ok());
+        Error e = core->apply_config(*d);
+        ASSERT_TRUE(e.ok()) << e.str();
+    }
+};
+using Ota = Fixture;
+} // namespace
 
 /// @brief Dotted-numeric version comparison orders releases correctly.
 TEST(OtaVersions, CompareDotted)
 {
-    EXPECT_EQ(*compare_versions("1.2.10", "1.2.9"), 1);
-    EXPECT_EQ(*compare_versions("1.2.9", "1.2.10"), -1);
-    EXPECT_EQ(*compare_versions("v2.0.0", "2.0.0"), 0);
-    EXPECT_EQ(*compare_versions("1.0.0", "1.0"), 0); // padded
+    EXPECT_GT(compare_versions("1.2.10", "1.2.9"), 0);
+    EXPECT_LT(compare_versions("1.2.9", "1.2.10"), 0);
+    EXPECT_EQ(compare_versions("v2.0.0", "2.0.0"), 0);
+    EXPECT_EQ(compare_versions("1.0.0", "1.0"), 0); // padded
+    EXPECT_GT(compare_versions("2.0.0-rc1", "1.9"), 0);
 }
 
-/// @brief The full pipeline: receive → verify → stage → apply → confirm.
-TEST(OtaPipeline, ReceiveVerifyStageApplyConfirm)
+/// @brief Maintenance windows, including one past midnight.
+TEST(OtaMaintenance, Windows)
 {
-    Fixture f;
-    std::string body = "SWU-PAYLOAD-IMAGE";
-    auto m = f.make_manifest(body, "2.0.0");
-    // Land the artifact in chunks (interface shaped for streaming later).
-    auto r1 = f.eng->receive_chunk(body.substr(0, 5), 0);
-    ASSERT_TRUE(r1.ok());
-    auto r2 = f.eng->receive_chunk(body.substr(5), 5);
-    ASSERT_TRUE(r2.ok());
-    EXPECT_EQ(*r2, body.size());
-    EXPECT_TRUE(f.eng->stage(m, "enrollment-secret", "1.0.0").ok());
-    EXPECT_EQ(f.eng->state().state, "staged");
-    // The artifact went to the install engine, aimed at the inactive slot.
-    ASSERT_EQ(f.installs.size(), 1u);
-    EXPECT_EQ(f.installs[0].version, "2.0.0");
-    EXPECT_EQ(f.installs[0].slot, f.eng->state().staged_slot);
-    EXPECT_FALSE(f.installs[0].artifact.empty());
-    EXPECT_EQ(f.eng->state().staged_slot, "B");
-    EXPECT_TRUE(f.eng->apply().ok());
-    EXPECT_EQ(f.eng->state().state, "applied_pending_confirm");
-    EXPECT_TRUE(f.eng->confirm().ok());
-    EXPECT_EQ(f.eng->state().state, "confirmed");
-    ASSERT_EQ(f.eng->history().size(), 1u);
-    EXPECT_EQ(f.eng->history()[0].result, "confirmed");
+    const int64_t wed_0153 = 1'700'013'180, wed_0250 = 1'700'016'600; // 2023-11-15 UTC
+    EXPECT_TRUE(in_maintenance_window({}, wed_0153));
+    EXPECT_FALSE(in_maintenance_window({{"*", "02:00", "04:00"}}, wed_0153));
+    EXPECT_TRUE(in_maintenance_window({{"*", "02:00", "04:00"}}, wed_0250));
+    EXPECT_FALSE(in_maintenance_window({{"mon,sun", "02:00", "04:00"}}, wed_0250));
+    EXPECT_TRUE(in_maintenance_window({{"tue", "22:00", "04:00"}}, wed_0250));  // opened Tuesday evening
+    EXPECT_FALSE(in_maintenance_window({{"wed", "22:00", "04:00"}}, wed_0250)); // opens tonight
+    EXPECT_FALSE(parse_time_of_day("25:00").ok());
+    EXPECT_FALSE(parse_time_of_day("2:00").ok());
 }
 
-/// @brief A corrupted artifact fails the integrity check before staging.
-TEST(OtaPipeline, CorruptArtifactFailsIntegrity)
+/// @brief A window that cannot be read refuses the configuration (§9).
+TEST_F(Ota, BadWindowIsRefused)
 {
-    Fixture f;
-    std::string body = "SWU-PAYLOAD";
-    auto m = f.make_manifest(body, "2.0.0");
-    f.eng->receive_chunk(body + "tampered", 0);
-    Error e = f.eng->verify(m, "enrollment-secret", "1.0.0");
-    EXPECT_EQ(e.code, Errc::Corrupt);
-    EXPECT_NE(e.message.find("integrity"), std::string::npos);
+    auto d = ConfigDocument::parse("enabled: true\nmaintenance_windows:\n  - {day: '*', start: '2am', end: '04:00'}\n", schema(), "test");
+    ASSERT_TRUE(d.ok());
+    EXPECT_FALSE(core->apply_config(*d).ok());
 }
 
-/// @brief A bad signature is refused before staging (§7.9).
-TEST(OtaPipeline, BadSignatureRefusedBeforeStaging)
+/// @brief Without the agent there are no slots, and the reason is given.
+TEST_F(Ota, StatusSaysWhyWhenTheAgentIsGone)
 {
-    Fixture f;
-    std::string body = "SWU-PAYLOAD";
-    auto m = f.make_manifest(body, "2.0.0");
-    f.eng->receive_chunk(body, 0);
-    m.hmac = "deadbeef"; // forged signature
-    Error e = f.eng->verify(m, "enrollment-secret", "1.0.0");
-    EXPECT_EQ(e.code, Errc::SignatureInvalid);
-    EXPECT_EQ(f.eng->state().state, "download"); // never staged
+    device.stop();
+    const JValue s = core->status();
+    EXPECT_FALSE(s.get_bool("available", true));
+    EXPECT_NE(s.get_string("error").find("unreachable"), std::string::npos) << s.dump();
+    EXPECT_TRUE(s.find("slots")->items().empty());
 }
 
-/// @brief Anti-rollback refuses a downgrade below the floor.
-TEST(OtaPipeline, AntiRollbackRefusesDowngrade)
+/// @brief Only slots that exist are shown, with nothing invented for them.
+TEST_F(Ota, StatusShowsRealSlots)
 {
-    Fixture f;
-    f.eng->set_windows({}); // always in window
-    std::string body = "OLD";
-    auto m = f.make_manifest(body, "0.9.0");
-    f.eng->receive_chunk(body, 0);
-    Error e = f.eng->stage(m, "enrollment-secret", "1.0.0");
-    EXPECT_EQ(e.code, Errc::VersionMismatch);
-    EXPECT_NE(e.message.find("downgrade"), std::string::npos);
+    JValue s = core->status();
+    ASSERT_EQ(s.find("slots")->items().size(), 2u);
+    const JValue& a = s.find("slots")->items()[0];
+    EXPECT_EQ(a.get_string("name"), "A");
+    EXPECT_EQ(a.get_string("os_version"), "1.0.0");
+    EXPECT_EQ(a.get_string("health"), "confirmed");
+    EXPECT_TRUE(a.get_bool("running"));
+    const JValue& b = s.find("slots")->items()[1];
+    EXPECT_EQ(b.get_string("os_version"), "");
+    EXPECT_EQ(b.get_string("health"), "unknown");
+    device.has_slot_b = false;
+    s = core->status();
+    EXPECT_EQ(s.find("slots")->items().size(), 1u);
 }
 
-/// @brief An unconfirmed update rolls back automatically past the deadline (§11).
-TEST(OtaPipeline, UnconfirmedUpdateAutoRollsBack)
+/// @brief A good package is staged, inspected and remembered across a restart.
+TEST_F(Ota, UploadStagesAndRemembers)
 {
-    Fixture f;
-    std::string body = "NEW";
-    auto m = f.make_manifest(body, "2.0.0");
-    f.eng->receive_chunk(body, 0);
-    f.eng->stage(m, "enrollment-secret", "1.0.0");
-    f.eng->apply();
-    // Advance past the confirmation deadline → tick fires auto-rollback.
-    f.ts.mono += 601ull * 1'000'000'000ull;
-    auto ev = f.eng->tick(f.ts.mono_ns());
-    ASSERT_TRUE(ev.has_value());
-    EXPECT_EQ(f.eng->state().state, "rolled_back");
-    // History records the rollback for the canary/auto-halt path.
-    ASSERT_EQ(f.eng->history().size(), 1u);
-    EXPECT_EQ(f.eng->history()[0].result, "rolled_back");
+    MemoryPackage p{fake_package("2.0.0", 300000)};
+    auto r = core->upload(p.job(), p.fetch());
+    ASSERT_TRUE(r.ok()) << r.error.str();
+    EXPECT_TRUE((*r).get_bool("ok"));
+    EXPECT_EQ((*r).get_string("version"), "2.0.0");
+    const std::string id = (*r).get_string("package_id");
+    EXPECT_EQ(device.uploads[id].data, p.data);
+    restart();
+    EXPECT_EQ(core->status().get_string("package_id"), id);
+    device.uploads.clear(); // deleted behind our back
+    EXPECT_EQ(core->status().get_string("package_id"), "");
 }
 
-/// @brief Resume rejects a chunk whose offset does not match the persisted one.
-TEST(OtaPipeline, ResumeRejectsMismatchedOffset)
+/// @brief The agent dies in the middle; the upload continues where it stopped.
+TEST_F(Ota, UploadResumesAfterAgentFailure)
 {
-    Fixture f;
-    auto r = f.eng->receive_chunk("abc", 42);
-    EXPECT_FALSE(r.ok());
-    EXPECT_NE(r.error.message.find("resume mismatch"), std::string::npos);
+    MemoryPackage p{fake_package("2.0.0", 300000)};
+    device.break_after = 100000;
+    auto r = core->upload(p.job(), p.fetch());
+    ASSERT_TRUE(r.ok()) << r.error.str();
+    ASSERT_EQ(device.offsets.size(), 2u);
+    EXPECT_GE(device.offsets[1], 100000u);
+    EXPECT_EQ(p.opened[1], device.offsets[1]);
+    EXPECT_EQ(device.uploads.begin()->second.data, p.data);
 }
 
-/// @brief Staging outside a maintenance window is gated by config.
-TEST(OtaMaintenance, WindowGatesStaging)
+/// @brief The source breaks: the part is kept, and the next upload only sends the rest.
+TEST_F(Ota, BrokenSourceIsResumedByTheNextUpload)
 {
-    Fixture f;
-    // Window: 02:00–04:00 daily. Wall clock is fixed far from the window.
-    f.eng->set_windows({{"*", "02:00", "04:00"}});
-    std::string body = "NEW";
-    auto m = f.make_manifest(body, "2.0.0");
-    f.eng->receive_chunk(body, 0);
-    Error e = f.eng->stage(m, "enrollment-secret", "1.0.0");
-    EXPECT_EQ(e.code, Errc::Busy);
-    EXPECT_NE(e.message.find("maintenance"), std::string::npos);
-    // Outside schedule check reflects it.
-    EXPECT_FALSE(f.eng->in_maintenance_window(1'700'013'180)); // 2023-11-15 01:53 UTC
-    EXPECT_TRUE(f.eng->in_maintenance_window(1'700'016'600)); // 02:50 UTC
+    MemoryPackage p{fake_package("2.0.0", 300000)};
+    p.break_at = 200000;
+    auto r = core->upload(p.job(), p.fetch());
+    ASSERT_FALSE(r.ok());
+    EXPECT_NE(r.error.message.find("download broke"), std::string::npos);
+    p.break_at = 0;
+    restart(); // also across a restart of this daemon
+    uint64_t held = 0;
+    ASSERT_TRUE(wait_until([&] {
+        std::lock_guard<std::mutex> lk(device.mu);
+        held = device.uploads.begin()->second.data.size();
+        return held > 0;
+    }));
+    r = core->upload(p.job(), p.fetch());
+    ASSERT_TRUE(r.ok()) << r.error.str();
+    EXPECT_GT(p.opened.back(), 0u);
+    EXPECT_EQ(device.uploads.begin()->second.data, p.data);
 }
 
-/// @brief The bandwidth limiter grants bytes per second, not more.
-TEST(OtaBandwidth, LimiterGrantsBytesPerSecond)
+/// @brief A package the device already holds is not sent again.
+TEST_F(Ota, CompletePackageIsNotSentAgain)
 {
-    Fixture f;
-    f.eng->set_bandwidth_limit(1000);
-    auto g1 = f.eng->bandwidth_allotment(0.0);
-    EXPECT_EQ(g1, 1000u); // burst = 1s worth
-    auto g2 = f.eng->bandwidth_allotment(0.0);
-    EXPECT_EQ(g2, 0u); // no time passed, bucket drained
-    auto g3 = f.eng->bandwidth_allotment(1.0);
-    EXPECT_EQ(g3, 1000u);
+    MemoryPackage p{fake_package("2.0.0", 50000)};
+    ASSERT_TRUE(core->upload(p.job(), p.fetch()).ok());
+    auto r = core->upload(p.job(), p.fetch());
+    ASSERT_TRUE(r.ok());
+    EXPECT_TRUE((*r).get_bool("ok"));
+    EXPECT_EQ(p.opened.size(), 1u);
 }
 
-/// @brief The canary report carries the state HQ staged rollouts need.
-TEST(OtaCanary, ReportsStateForStagedRollouts)
+/// @brief When the source cannot repeat, the first failure is what gets reported.
+TEST_F(Ota, SourceThatCannotRepeatReportsTheRealFailure)
 {
-    Fixture f;
-    auto j = json_parse(f.eng->canary_json(87.5, 2.0));
-    ASSERT_TRUE(j.ok());
-    EXPECT_DOUBLE_EQ((*j).find("health_score")->as_number(), 87.5);
-    EXPECT_EQ((*j).find("fault_rate_24h")->as_number(), 2.0);
+    MemoryPackage p{fake_package("2.0.0", 300000)};
+    p.rewinds = false;
+    device.break_after = 100000;
+    auto r = core->upload(p.job(), p.fetch());
+    ASSERT_FALSE(r.ok());
+    EXPECT_NE(r.error.message.find("agent restarting"), std::string::npos) << r.error.str();
 }
 
-// §7.9: SWUpdate is the install engine. A failing install must not leave a
-// staged update behind for apply() to promote — it fails loudly and is
-// recorded in history so HQ can see it.
-/// @brief An install failure is recorded and nothing is staged.
-TEST(OtaPipeline, InstallFailureIsRecordedAndNothingIsStaged)
+/// @brief Unsigned, foreign, too old and damaged packages are refused and removed.
+TEST_F(Ota, BadPackagesAreRefusedAndRemoved)
 {
-    Fixture f;
-    std::string body = "SWU-PAYLOAD-IMAGE";
-    auto m = f.make_manifest(body, "2.0.0");
-    ASSERT_TRUE(f.eng->receive_chunk(body, 0).ok());
-    f.install_should_fail = true;
-    Error e = f.eng->stage(m, "enrollment-secret", "1.0.0");
-    EXPECT_FALSE(e.ok());
-    EXPECT_EQ(f.eng->state().state, "failed");
-    EXPECT_NE(f.eng->state().error.find("swupdate"), std::string::npos);
-    // apply() must refuse: there is nothing staged.
-    EXPECT_FALSE(f.eng->apply().ok());
-    ASSERT_EQ(f.eng->history().size(), 1u);
-    EXPECT_EQ(f.eng->history()[0].result, "failed");
+    configure("enabled: true\nmin_version: 1.5.0\n");
+    for (const auto& c : std::vector<std::pair<std::string, std::string>>{{fake_package("2.0.0", 5000, "UNSIGNED"), "signature"}, {fake_package("2.0.0", 5000, "OTHERHW"), "not for this device"}, {fake_package("1.4.9", 5000), "minimum version"}})
+    {
+        MemoryPackage p{c.first};
+        auto r = core->upload(p.job(), p.fetch());
+        ASSERT_TRUE(r.ok()) << r.error.str();
+        EXPECT_FALSE((*r).get_bool("ok"));
+        EXPECT_NE((*r).get_string("error").find(c.second), std::string::npos) << (*r).dump();
+        EXPECT_EQ((*r).get_string("package_id"), "");
+        EXPECT_TRUE(device.uploads.empty());
+    }
+    MemoryPackage p{fake_package("2.0.0", 5000)};
+    UploadJob j = p.job();
+    j.sha256 = std::string(64, '0');
+    auto r = core->upload(j, p.fetch());
+    EXPECT_EQ(r.error.code, Errc::Corrupt);
 }
 
-// The install engine is pointed at a configured binary, so an image can ship
-// SWUpdate somewhere other than /usr/bin without a code change (§7.9).
-/// @brief The install binary is configurable so CI never shells out to SWUpdate.
-TEST(OtaPipeline, SwupdateBinaryIsConfigurable)
+/// @brief An install reports its progress and ends waiting for a reboot.
+TEST_F(Ota, InstallReportsProgress)
 {
-    Fixture f;
-    EXPECT_EQ(f.eng->swupdate_binary(), "/usr/bin/swupdate");
-    f.eng->set_swupdate_binary("/opt/swupdate/bin/swupdate");
-    EXPECT_EQ(f.eng->swupdate_binary(), "/opt/swupdate/bin/swupdate");
+    MemoryPackage p{fake_package("2.0.0", 5000)};
+    const std::string id = (*core->upload(p.job(), p.fetch())).get_string("package_id");
+    ASSERT_TRUE(core->install(id, false).ok());
+    ASSERT_TRUE(wait_until([&] { return saw("awaiting-reboot"); }));
+    EXPECT_TRUE(saw("writing-rootfs"));
+    const JValue s = core->status();
+    EXPECT_EQ(s.get_string("phase"), "awaiting-reboot");
+    EXPECT_EQ(s.get_number("percent"), 100);
+    EXPECT_EQ(s.find("slots")->items()[1].get_string("health"), "pending-boot");
+    EXPECT_TRUE(core->agent().reboot().ok());
 }
 
-// §7.9: "Signature verification before staging". The check must run for
-// every artifact — an unverifiable one is refused, not waved through.
-/// @brief An unsigned artifact is refused on a device with no legacy path.
-TEST(OtaSigning, UnsignedArtifactIsRefusedOnAnUnenrolledDevice)
+/// @brief A failed install says why; cancelling works while it runs.
+TEST_F(Ota, InstallFailureAndCancel)
 {
-    SimulatedFileSystem fs;
-    platform::SimulatedPlatform plat;
-    ManualTimeSource ts;
-    OtaConfig cfg;
-    OtaEngine eng(fs, plat, ts, cfg);
-    eng.set_install_fn([](const std::string&, const std::string&, const ArtifactManifest&) { return Result<int>::good(0); });
-    const std::string body = "PAYLOAD";
-    ASSERT_TRUE(eng.receive_chunk(body, 0).ok());
-    ArtifactManifest m;
-    m.version = "2.0.0";
-    m.sha256 = crypto::sha256(body).hex();
-    // No release key, no enrollment secret: the origin cannot be established.
-    Error e = eng.verify(m, "", "1.0.0");
-    EXPECT_FALSE(e.ok());
-    EXPECT_EQ(e.code, Errc::SignatureInvalid);
+    MemoryPackage p{fake_package("2.0.0", 5000)};
+    const std::string id = (*core->upload(p.job(), p.fetch())).get_string("package_id");
+    device.fail_install = "write error on /boot/Image";
+    ASSERT_TRUE(core->install(id, false).ok());
+    ASSERT_TRUE(wait_until([&] { return core->status().get_string("detail") == "write error on /boot/Image"; })) << core->status().dump();
+    EXPECT_EQ(core->agent().reboot().code, Errc::Busy);
+    EXPECT_FALSE(core->cancel().ok());
+    device.hold_install = true;
+    ASSERT_TRUE(core->install(id, false).ok());
+    ASSERT_TRUE(wait_until([&] { return core->status().get_number("percent") == 50; }));
+    EXPECT_TRUE(core->cancel().ok());
+    EXPECT_TRUE(wait_until([&] { return saw("cancelled"); }));
 }
 
-/// @brief An Ed25519-signed artifact verifies; tampering is caught.
-TEST(OtaSigning, Ed25519SignedArtifactVerifiesAndTamperingIsCaught)
+/// @brief Unattended installs wait for the window; an operator does not have to.
+TEST_F(Ota, WindowHoldsUnattendedInstallsOnly)
 {
-    // Generate a release keypair; the device gets the public half only.
-    EVP_PKEY* key = nullptr;
-    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
-    EVP_PKEY_keygen_init(kctx);
-    EVP_PKEY_keygen(kctx, &key);
-    EVP_PKEY_CTX_free(kctx);
-    unsigned char raw[32];
-    size_t rawlen = 32;
-    EVP_PKEY_get_raw_public_key(key, raw, &rawlen);
-    const std::string pub(reinterpret_cast<char*>(raw), rawlen);
+    configure("enabled: true\nmaintenance_windows:\n  - {day: '*', start: '02:00', end: '04:00'}\n"); // the clock says 22:13
+    MemoryPackage p{fake_package("2.0.0", 5000)};
+    const std::string id = (*core->upload(p.job(), p.fetch())).get_string("package_id");
+    auto r = core->install(id, true);
+    EXPECT_EQ(r.error.code, Errc::Busy);
+    EXPECT_NE(r.error.message.find("maintenance"), std::string::npos);
+    EXPECT_TRUE(core->install(id, false).ok());
+}
 
-    auto sign = [&](const std::string& msg) {
-        EVP_MD_CTX* c = EVP_MD_CTX_new();
-        EVP_DigestSignInit(c, nullptr, nullptr, nullptr, key);
-        size_t n = 0;
-        EVP_DigestSign(c, nullptr, &n, reinterpret_cast<const unsigned char*>(msg.data()), msg.size());
-        std::string sig(n, '\0');
-        EVP_DigestSign(c, reinterpret_cast<unsigned char*>(&sig[0]), &n, reinterpret_cast<const unsigned char*>(msg.data()), msg.size());
-        sig.resize(n);
-        EVP_MD_CTX_free(c);
-        return sig;
-    };
+/// @brief Trial, confirmation and rollback are each reported once, also across restarts.
+TEST_F(Ota, SlotChangesAreReportedOnce)
+{
+    core->poll();
+    EXPECT_TRUE(stages().empty());
+    device.boot("B", agent_pb::SLOT_HEALTH_TRIAL, "2.0.0");
+    restart(); // the reboot
+    core->poll();
+    core->poll();
+    EXPECT_EQ(stages(), std::vector<std::string>{"trial"});
+    EXPECT_EQ(core->agent().discard(std::string(32, 'a')).code, Errc::NotFound);
+    ASSERT_TRUE(core->agent().confirm().ok());
+    core->poll();
+    EXPECT_EQ(stages().back(), "confirmed");
+    device.boot("A", agent_pb::SLOT_HEALTH_TRIAL, "3.0.0");
+    core->poll();
+    device.boot("B", agent_pb::SLOT_HEALTH_CONFIRMED, "2.0.0");
+    core->poll();
+    EXPECT_EQ(stages(), (std::vector<std::string>{"trial", "confirmed", "trial", "rolled_back"}));
+}
 
-    SimulatedFileSystem fs;
-    platform::SimulatedPlatform plat;
-    ManualTimeSource ts;
-    OtaConfig cfg;
-    OtaEngine eng(fs, plat, ts, cfg);
-    eng.add_release_key("rel-2026", pub);
-    eng.set_install_fn([](const std::string&, const std::string&, const ArtifactManifest&) { return Result<int>::good(0); });
-
-    const std::string body = "PAYLOAD-IMAGE";
-    ASSERT_TRUE(eng.receive_chunk(body, 0).ok());
-    ArtifactManifest m;
-    m.version = "2.0.0";
-    m.sha256 = crypto::sha256(body).hex();
-    m.key_id = "rel-2026";
-    m.signature = sign(m.version + "|" + m.sha256);
-    EXPECT_TRUE(eng.verify(m, "", "1.0.0").ok());
-
-    // A manifest claiming a different version no longer matches its signature.
-    ArtifactManifest tampered = m;
-    tampered.version = "9.9.9";
-    Error e = eng.verify(tampered, "", "1.0.0");
-    EXPECT_FALSE(e.ok());
-    EXPECT_EQ(e.code, Errc::SignatureInvalid);
-
-    // An unknown key id is refused even with a structurally valid signature.
-    ArtifactManifest wrong_id = m;
-    wrong_id.key_id = "rel-2019";
-    EXPECT_FALSE(eng.verify(wrong_id, "", "1.0.0").ok());
-
-    EVP_PKEY_free(key);
+/// @brief The command table refuses ids that are not package ids.
+TEST_F(Ota, PackageIdsAreValidated)
+{
+    CommandTable t = build_ota_table(core.get());
+    for (const char* op : {"install", "inspect", "discard"})
+    {
+        EXPECT_FALSE(t.dispatch(op, "{\"package_id\":\"../../etc/passwd\"}").ok) << op;
+        EXPECT_FALSE(t.dispatch(op, "{}").ok) << op;
+    }
 }

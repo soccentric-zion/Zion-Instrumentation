@@ -38,6 +38,7 @@
 #include "instr/transport/transport.h"
 #include "instr/istate/provisioning.h"
 #include "instr/istate/pst.h"
+#include "instr/istate/update_service.h"
 #include "instr/platform/platform.h"
 
 namespace instr
@@ -208,13 +209,29 @@ class IstateCore
     /// @brief Spoke command relay (Configuration → spoke, §3.3): correlated acks.
     struct PendingRelay
     {
+        std::string daemon;                  ///< Spoke it was sent to.
         std::promise<std::string> promise;   ///< Fulfilled by the spoke's ack.
     };
     /// @brief Relay a command to a spoke; resolves when its ack arrives.
     /// @param daemon Spoke to relay to.
     /// @param cmd Command to run.
-    /// @return Resolves with the ack JSON when the spoke answers.
-    std::future<std::string> relay_command(const std::string& daemon, const common::Command& cmd);
+    /// @param id Receives the relay id for forget_relay(); may be null.
+    /// @return Resolves with the ack JSON when the spoke answers, or when its session ends.
+    std::future<std::string> relay_command(const std::string& daemon, const common::Command& cmd, uint64_t* id = nullptr);
+    /// @brief Stop waiting for a relay.
+    /// @param id Relay id from relay_command().
+    void forget_relay(uint64_t id);
+    /// @brief A spoke's session ended: fail what was waiting for it.
+    /// @param daemon Spoke that went away.
+    void on_spoke_gone(const std::string& daemon);
+    /// @brief Run a spoke command and wait for its answer.
+    /// @param daemon Spoke to call.
+    /// @param op Command name.
+    /// @param args Its arguments.
+    /// @param timeout_s Longest wait; 0 = as long as the spoke stays connected.
+    /// @param keep_going Polled while waiting; false gives up.
+    /// @return The answer's data, or the error.
+    Result<JValue> call_spoke(const std::string& daemon, const std::string& op, const JValue& args, int timeout_s, const std::function<bool()>& keep_going = nullptr);
     /// @brief Complete a pending relay with a spoke's ack.
     /// @param daemon Spoke that acked.
     /// @param ack Ack frame.
@@ -342,6 +359,13 @@ class IstateCore
     /// @return The budget usage report as JSON.
     std::string budgets_json() const;
 
+    /// @brief OS updates, relayed to the ota spoke (§7.9).
+    /// @return The update service.
+    UpdateService& updates()
+    {
+        return updates_;
+    }
+
     /// @brief System reset (§6.1, §3.3 Configuration API).
     /// @param actor Who requested the reset (audit).
     /// @return True when performed, or an error.
@@ -411,6 +435,7 @@ class IstateCore
     bool observed_clean_shutdown_ = false;   ///< Result of the marker check at boot.
     RelayFn relay_to_spoke_;           ///< Hub-message relay into spoke sessions.
     std::function<std::map<std::string, std::string>()> default_provider_;   ///< Image defaults provider.
+    UpdateService updates_{*this};     ///< OS updates.
 };
 
 } // namespace istate

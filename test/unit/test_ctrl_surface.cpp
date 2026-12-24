@@ -226,7 +226,7 @@ TEST(CtrlSurface, EveryDaemonExposesItsCoreOperations)
         {"alarms", {"list", "raise", "ack", "clear", "escalation-sweep", "catalog-merge"}},
         {"logmanager", {"sources", "level-set", "bundle-create", "crash-report", "prune"}},
         {"telemetry", {"list-metrics", "register-metric", "ingest", "flush", "health-score"}},
-        {"ota", {"status", "stage", "apply", "confirm", "rollback", "history", "canary"}},
+        {"ota", {"status", "inspect", "install", "cancel", "reboot", "confirm", "rollback", "discard"}},
         {"backup", {"create", "list", "verify", "preview", "restore", "schedule-set"}},
     };
     for (auto& s : all_surfaces())

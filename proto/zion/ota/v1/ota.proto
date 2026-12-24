@@ -1,0 +1,189 @@
+syntax = "proto3";
+package zion.ota.v1;
+
+service Ota {
+  // Identity, versions, capabilities. First call after connect.
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+
+  // Slot layout, partitions, boot state. Safe to poll (every 2 s while the page is open).
+  rpc GetLayout(GetLayoutRequest) returns (GetLayoutResponse);
+
+  // Upload a .swu. Client streaming: first message is a header, then chunks.
+  rpc UploadPackage(stream UploadRequest) returns (UploadResponse);
+
+  // How many bytes of an interrupted upload the device holds (to resume).
+  rpc GetUploadStatus(UploadStatusRequest) returns (UploadStatusResponse);
+
+  // Inspect a staged package without installing (signature, sw-description).
+  rpc InspectPackage(InspectRequest) returns (InspectResponse);
+
+  // Start installing a staged package into a slot.
+  rpc StartInstall(StartInstallRequest) returns (StartInstallResponse);
+
+  // Server streaming: progress and log lines for the active or last install.
+  rpc WatchInstall(WatchInstallRequest) returns (stream InstallEvent);
+
+  rpc CancelInstall(CancelInstallRequest) returns (CancelInstallResponse);
+
+  // Reboot into the new slot. Refused unless an install finished successfully.
+  rpc Reboot(RebootRequest) returns (RebootResponse);
+
+  // Mark the running slot good (after reboot). Clears the rollback counter.
+  rpc ConfirmSlot(ConfirmSlotRequest) returns (ConfirmSlotResponse);
+
+  // Force rollback to the previous slot (reboot).
+  rpc Rollback(RollbackRequest) returns (RollbackResponse);
+
+  // Delete the staged package.
+  rpc DiscardPackage(DiscardRequest) returns (DiscardResponse);
+}
+
+enum Slot { SLOT_UNSPECIFIED = 0; SLOT_A = 1; SLOT_B = 2; }
+
+enum SlotHealth {
+  SLOT_HEALTH_UNKNOWN = 0;
+  SLOT_HEALTH_CONFIRMED = 1;    // confirmed=true
+  SLOT_HEALTH_TRIAL = 2;        // booted, awaiting operator confirmation
+  SLOT_HEALTH_PENDING_BOOT = 3; // installed, not yet booted
+  SLOT_HEALTH_FAILED = 4;       // rolled back from this slot
+}
+
+message GetInfoRequest {}
+message GetInfoResponse {
+  string agent_version = 1;
+  uint32 api_version = 2;           // 1
+  string hostname = 3;
+  string os_name = 4;               // /etc/os-release
+  string os_version = 5;            // running image version
+  string board = 6;                 // kr260 / kv260 (device-tree compatible)
+  string hardware_revision = 7;     // swupdate.cfg identify.hardware-revision
+  string kernel = 8;                // uname -r
+  string machine_id = 9;
+  uint64 uptime_seconds = 10;
+  repeated string capabilities = 11; // "upload-resume", "cancel", "rollback"
+}
+
+message Partition {
+  string label = 1;        // boot, rootfs-a, rootfs-b, home
+  string device = 2;       // /dev/mmcblk1p2 (informational)
+  string mountpoint = 3;
+  string fstype = 4;
+  uint64 size_bytes = 5;
+  uint64 used_bytes = 6;   // 0 when unmounted
+}
+
+message SlotInfo {
+  Slot slot = 1;
+  Partition partition = 2;
+  string os_version = 3;       // read from that rootfs's os-release when readable, else empty
+  SlotHealth health = 4;
+  bool running = 5;            // this is the booted slot
+  bool next_boot = 6;          // this is the slot the bootloader will select next
+}
+
+message BootState {
+  bool upgrade_pending = 1;
+  uint32 tries_remaining = 2;
+  bool confirmed = 3;
+}
+
+message GetLayoutRequest {}
+message GetLayoutResponse {
+  SlotInfo slot_a = 1;
+  SlotInfo slot_b = 2;
+  Partition boot = 3;
+  Partition home = 4;
+  BootState boot_state = 5;
+  Slot recommended_target = 6;     // the inactive slot, or SLOT_UNSPECIFIED if installing is unsafe
+  string target_blocked_reason = 7; // e.g. "slot is in trial: confirm or roll back first"
+  uint64 staging_free_bytes = 8;
+  InstallPhase install_phase = 9;   // current phase (IDLE when nothing is happening)
+}
+
+message UploadHeader {
+  string filename = 1;
+  uint64 size_bytes = 2;
+  string sha256 = 3;               // hex; agent verifies on completion
+  string upload_id = 4;            // 32 lowercase hex chars chosen by the client (empty = agent picks);
+                                   // the same id + resume_offset resumes an interrupted upload
+  uint64 resume_offset = 5;
+}
+message UploadChunk { bytes data = 1; }   // <= 256 KiB per chunk
+message UploadRequest {
+  oneof payload { UploadHeader header = 1; UploadChunk chunk = 2; }
+}
+message UploadResponse {
+  string package_id = 1;
+  uint64 received_bytes = 2;
+  bool sha256_ok = 3;
+}
+
+message UploadStatusRequest { string upload_id = 1; }
+message UploadStatusResponse {
+  bool exists = 1;
+  uint64 received_bytes = 2;
+  bool complete = 3;   // the package is fully staged (package_id == upload_id)
+}
+
+message InspectRequest { string package_id = 1; }
+message InspectResponse {
+  bool signature_valid = 1;
+  string signature_detail = 2;
+  string package_version = 3;           // sw-description software.version
+  repeated string hardware_compat = 4;  // software.hardware-compatibility
+  bool compatible = 5;                  // matches identify.hardware-revision
+  string compat_detail = 6;
+  repeated string images = 7;           // filenames inside
+  uint64 installed_size_bytes = 8;
+  repeated string warnings = 9;         // e.g. downgrade, same version
+}
+
+message StartInstallRequest {
+  string package_id = 1;
+  Slot target = 2;                // SLOT_UNSPECIFIED = agent picks the inactive slot
+  bool allow_downgrade = 3;
+  string expected_running_version = 4; // optimistic check: refuse if the device changed since the UI read it
+}
+message StartInstallResponse { string install_id = 1; Slot target = 2; }
+
+enum InstallPhase {
+  PHASE_IDLE = 0;
+  PHASE_VERIFYING = 1;
+  PHASE_PREPARING = 2;      // pre-install.sh
+  PHASE_WRITING_ROOTFS = 3;
+  PHASE_WRITING_BOOT = 4;   // kernel + DTB
+  PHASE_FINALIZING = 5;     // post-install.sh
+  PHASE_DONE_AWAITING_REBOOT = 6;
+  PHASE_FAILED = 7;
+  PHASE_CANCELLED = 8;
+}
+
+message WatchInstallRequest { string install_id = 1; uint64 from_sequence = 2; }
+message InstallEvent {
+  uint64 sequence = 1;          // monotonic; lets a reconnecting client resume
+  InstallPhase phase = 2;
+  uint32 percent = 3;           // 0-100 overall
+  string step_name = 4;         // current image
+  uint32 step_percent = 5;
+  string log_line = 6;          // optional
+  string error = 7;             // set when phase = FAILED
+  uint32 error_code = 8;        // see error table
+}
+
+message CancelInstallRequest { string install_id = 1; }
+message CancelInstallResponse { bool cancelled = 1; string detail = 2; }
+
+message RebootRequest { string install_id = 1; uint32 delay_seconds = 2; }
+message RebootResponse { bool scheduled = 1; }
+
+message ConfirmSlotRequest {
+  Slot slot = 1;   // must equal the running slot
+  bool force = 2;  // confirm even if the health check reports FAIL
+}
+message ConfirmSlotResponse { bool confirmed = 1; string detail = 2; }
+
+message RollbackRequest {}
+message RollbackResponse { bool scheduled = 1; string detail = 2; }
+
+message DiscardRequest { string package_id = 1; }
+message DiscardResponse {}

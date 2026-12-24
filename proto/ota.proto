@@ -1,6 +1,6 @@
-// ota — thin manager on top of SWUpdate (REQ §7.9). Artifacts land on disk
-// before apply; interface shaped so true streaming can be added later
-// without breaking callers.
+// ota — client of Zion-OTA-Agent, the only process that runs swupdate
+// (REQ §7.9). istate sends commands on the channel; the package itself is
+// pulled by the spoke with FetchPackage, so nothing holds a whole file.
 syntax = "proto3";
 package instr.ota;
 import "common.proto";
@@ -44,7 +44,7 @@ message OtaSpokeFrame {
 
 message OtaHubFrame {
   oneof body {
-    common.Command command      = 1;  // apply-artifact, confirm, rollback, window...
+    common.Command command      = 1;  // upload, install, confirm, rollback, status...
     common.Backpressure backpressure = 2;
     common.RelayedData relay    = 3;
     common.TimeStamp time_sync  = 4;
@@ -52,7 +52,16 @@ message OtaHubFrame {
   }
 }
 
+// One package istate offers to the spoke for the length of one "upload"
+// command. FAILED_PRECONDITION = the source cannot go back to that offset.
+message PackageRequest {
+  string transfer_id = 1;
+  uint64 offset      = 2;
+}
+message PackageData { bytes data = 1; }  // at most 256 KiB
+
 service OtaHub {
   rpc Register(common.RegistrationRequest) returns (common.RegistrationReply);
   rpc Channel(stream OtaSpokeFrame) returns (stream OtaHubFrame);
+  rpc FetchPackage(PackageRequest) returns (stream PackageData);
 }

@@ -69,6 +69,20 @@ foreach(P common istate networkd monitord hardware faults alarms logmanager tele
     DEPENDS "${PROTO_DIR}/${P}.proto" "${PROTO_DIR}/common.proto"
     COMMENT "protoc ${P}.proto")
 endforeach()
+# Zion-OTA-Agent's API: a byte-identical copy (contract_ota_agent_proto checks
+# it), kept out of PROTO_FILES_ALL because this suite does not own it.
+set(OTA_AGENT_PROTO "zion/ota/v1/ota")
+add_custom_command(
+  OUTPUT "${PROTO_GEN}/${OTA_AGENT_PROTO}.pb.cc" "${PROTO_GEN}/${OTA_AGENT_PROTO}.pb.h"
+         "${PROTO_GEN}/${OTA_AGENT_PROTO}.grpc.pb.cc" "${PROTO_GEN}/${OTA_AGENT_PROTO}.grpc.pb.h"
+  COMMAND protobuf::protoc
+  ARGS "--cpp_out=${PROTO_GEN}"
+       "--grpc_out=${PROTO_GEN}"
+       "--plugin=protoc-gen-grpc=${GRPC_PLUGIN}"
+       "-I${PROTO_DIR}" "${PROTO_DIR}/${OTA_AGENT_PROTO}.proto"
+  DEPENDS "${PROTO_DIR}/${OTA_AGENT_PROTO}.proto"
+  COMMENT "protoc ${OTA_AGENT_PROTO}.proto")
+list(APPEND PROTO_SRCS "${PROTO_GEN}/${OTA_AGENT_PROTO}.pb.cc" "${PROTO_GEN}/${OTA_AGENT_PROTO}.grpc.pb.cc")
 # HQ link (owner: Zion-HQ). Kept out of PROTO_FILES_ALL: it is another repo's
 # contract, held byte-identical and checked by tools/ci/check_agent_proto.sh.
 set(AGENT_PROTO "${PROTO_DIR}/zionhq/agent.proto")

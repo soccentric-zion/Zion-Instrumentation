@@ -9,9 +9,11 @@ set(DAEMON_SRC
   src/hubs.cpp
   src/northbound.cpp
   src/orchestrator.cpp
+  src/package_source.cpp
   src/provisioning.cpp
   src/pst.cpp
-  src/table.cpp)
+  src/table.cpp
+  src/update_service.cpp)
 add_library(instr_istate_lib STATIC ${DAEMON_SRC})
 target_include_directories(instr_istate_lib PUBLIC include)
 # instr_alarm_ids carries the generated alarm-id header (§8): istate declares

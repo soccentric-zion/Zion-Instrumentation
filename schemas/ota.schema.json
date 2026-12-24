@@ -24,7 +24,7 @@
     "confirm_timeout_s": {
       "type": "number",
       "minimum": 1,
-      "description": "An unconfirmed update rolls back automatically after this (\u00a77.9, \u00a711)."
+      "description": "Unused: Zion-OTA-Agent decides when a trial is confirmed or rolled back. Still accepted so that stored configurations load."
     },
     "min_version": {
       "type": "string",
@@ -33,17 +33,16 @@
     "bandwidth_limit_bytes_per_s": {
       "type": "integer",
       "minimum": 0,
-      "description": "0 = unlimited."
+      "description": "Unused; still accepted so that stored configurations load."
     },
     "tick_interval_s": {
       "type": "number",
-      "minimum": 0.1
-    },
-    "swupdate_binary": {
-      "type": "string"
+      "minimum": 0.1,
+      "description": "Unused; still accepted so that stored configurations load."
     },
     "maintenance_windows": {
       "type": "array",
+      "description": "When updates ordered by HQ may be installed (UTC). Empty = any time. An operator's install is never held back.",
       "items": {
         "type": "object",
         "properties": {

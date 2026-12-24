@@ -25,6 +25,7 @@
 
 #include "instr/common/version_gen.h"
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -149,6 +150,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class TypedH
         // schema mismatch has to raise an alarm rather than being refused in
         // silence (§3.1, §11).
         this->set_registration_fn([&core](const common::RegistrationRequest& req, bool accepted) { core.on_spoke_registration(req, accepted); });
+        this->set_session_end_fn([this, &core] { core.on_spoke_gone(this->daemon()); });
     }
     // Forward hub frames to this spoke's open channel.
     /// @brief Forward a hub message to this spoke's open channel.
@@ -682,6 +684,22 @@ class TelemetryHubImpl : public TypedHub<telemetry::TelemetryHub::Service, telem
     }
 };
 
+/// @brief gRPC status for an update error.
+/// @param e Error to map.
+/// @return The status.
+static grpc::Status update_status(const Error& e)
+{
+    switch (e.code)
+    {
+    case Errc::Ok: return grpc::Status::OK;
+    case Errc::InvalidArgument: return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, e.message);
+    case Errc::NotFound: return grpc::Status(grpc::StatusCode::NOT_FOUND, e.message);
+    case Errc::NotSupported: return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, e.message);
+    case Errc::Unavailable: return grpc::Status(grpc::StatusCode::UNAVAILABLE, e.message);
+    default: return grpc::Status(grpc::StatusCode::INTERNAL, e.message);
+    }
+}
+
 class OtaHubImpl : public TypedHub<ota::OtaHub::Service, ota::OtaSpokeFrame, ota::OtaHubFrame>
 {
   public:
@@ -748,6 +766,84 @@ class OtaHubImpl : public TypedHub<ota::OtaHub::Service, ota::OtaSpokeFrame, ota
         if (m.has_time_sync) *f.mutable_time_sync() = m.time_sync;
         if (m.has_config) *f.mutable_config() = m.config;
     }
+    /// @brief Send the package of one "upload" command to the spoke.
+    /// @param ctx Call context.
+    /// @param req Transfer id and offset.
+    /// @param writer Receives the package.
+    /// @return gRPC status; the spoke reports its text as the reason of the failed upload.
+    grpc::Status FetchPackage(grpc::ServerContext* ctx, const ota::PackageRequest* req, grpc::ServerWriter<ota::PackageData>* writer) override
+    {
+        return update_status(core_.updates().transfers().serve(req->transfer_id(), req->offset(), [&](const std::string& chunk) {
+            ota::PackageData d;
+            d.set_data(chunk);
+            return !ctx->IsCancelled() && writer->Write(d);
+        }));
+    }
+};
+
+/// @brief The package of an UploadUpdate call. It arrives once, so it cannot go back.
+class UploadStream : public PackageSource
+{
+  public:
+    /// @brief Bind the source to the call.
+    /// @param reader Stream, positioned after the header message.
+    /// @param size_bytes Size the header announced.
+    UploadStream(grpc::ServerReader<istate::UploadUpdateChunk>* reader, uint64_t size_bytes) : reader_(reader), size_(size_bytes)
+    {
+    }
+    Error seek(uint64_t offset) override
+    {
+        if (offset < at_) return Error::make(Errc::NotSupported, "the upload cannot be repeated from here; send the file again", "UploadUpdate");
+        // The device already holds the first part: the caller sends it anyway.
+        while (at_ < offset)
+        {
+            auto r = read(kPackageChunk);
+            if (!r.ok()) return r.error;
+            if (r->empty()) return Error::make(Errc::InvalidArgument, "the file ended early", "UploadUpdate");
+            if (at_ > offset)
+            {
+                rest_ = r->substr(r->size() - size_t(at_ - offset));
+                at_ = offset;
+            }
+        }
+        return Error::none();
+    }
+    Result<std::string> read(size_t) override
+    {
+        if (!rest_.empty())
+        {
+            std::string out;
+            out.swap(rest_);
+            at_ += out.size();
+            return Result<std::string>::good(std::move(out));
+        }
+        istate::UploadUpdateChunk c;
+        while (reader_->Read(&c))
+        {
+            last_ = std::chrono::steady_clock::now();
+            if (c.data().size() > kPackageChunk) return Result<std::string>::fail(Errc::InvalidArgument, "chunks may hold at most 256 KiB", "UploadUpdate");
+            if (c.data().empty()) continue;
+            at_ += c.data().size();
+            if (at_ > size_) return Result<std::string>::fail(Errc::InvalidArgument, "the file is longer than announced", "UploadUpdate");
+            return Result<std::string>::good(std::move(*c.mutable_data()));
+        }
+        ended_ = true;
+        if (at_ < size_) return Result<std::string>::fail(Errc::Io, "the upload was interrupted; send the same file again to continue it", "UploadUpdate");
+        return Result<std::string>::good("");
+    }
+    /// @brief True when the caller sent nothing for @p s seconds although data is missing.
+    bool stalled(int s) const
+    {
+        return !ended_ && at_ < size_ && std::chrono::steady_clock::now() - last_.load() > std::chrono::seconds(s);
+    }
+
+  private:
+    grpc::ServerReader<istate::UploadUpdateChunk>* reader_;   ///< The call's stream.
+    const uint64_t size_;                                     ///< Announced size.
+    std::atomic<uint64_t> at_{0};                             ///< Bytes handed out.
+    std::string rest_;                                        ///< Read past a seek target.
+    std::atomic<bool> ended_{false};                          ///< The caller finished sending.
+    std::atomic<std::chrono::steady_clock::time_point> last_{std::chrono::steady_clock::now()};   ///< Last message.
 };
 
 class BackupHubImpl : public TypedHub<backup::BackupHub::Service, backup::BackupSpokeFrame, backup::BackupHubFrame>
@@ -1097,6 +1193,94 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
             if (const JValue* m = e->find("message")) reply->set_message(m->as_string());
         }
         if (const JValue* d = (*j).find("data")) reply->set_json_payload(d->dump());
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: slots, phase and staged package.
+    /// @param reply available=false with the reason when nobody can tell.
+    /// @return gRPC status.
+    grpc::Status GetUpdateStatus(grpc::ServerContext*, const istate::UpdateStatusRequest*, istate::UpdateStatus* reply) override
+    {
+        auto s = core_.updates().status();
+        if (!s.ok())
+        {
+            reply->set_error(s.error.message);
+            return grpc::Status::OK;
+        }
+        reply->set_available((*s).get_bool("available"));
+        reply->set_error((*s).get_string("error"));
+        reply->set_phase((*s).get_string("phase"));
+        reply->set_percent(uint32_t((*s).get_number("percent")));
+        reply->set_package_id((*s).get_string("package_id"));
+        reply->set_detail((*s).get_string("detail"));
+        if (const JValue* slots = (*s).find("slots"))
+            for (const auto& v : slots->items())
+            {
+                auto* out = reply->add_slots();
+                out->set_name(v.get_string("name"));
+                out->set_os_version(v.get_string("os_version"));
+                out->set_health(v.get_string("health"));
+                out->set_running(v.get_bool("running"));
+                out->set_next_boot(v.get_bool("next_boot"));
+            }
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: stream a package to the OTA agent.
+    /// @param ctx Call context.
+    /// @param reader Header first, then the file in chunks of at most 256 KiB.
+    /// @param reply The agent's verdict, or ok=false with the reason.
+    /// @return gRPC status.
+    grpc::Status UploadUpdate(grpc::ServerContext* ctx, grpc::ServerReader<istate::UploadUpdateChunk>* reader, istate::UploadUpdateReply* reply) override
+    {
+        istate::UploadUpdateChunk head;
+        if (!reader->Read(&head)) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "no header");
+        if (!head.data().empty() || head.size_bytes() == 0) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "the first message carries size_bytes and no data");
+        if (head.filename().size() > 255) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "filename too long");
+        auto source = std::make_shared<UploadStream>(reader, head.size_bytes());
+        auto r = core_.updates().upload(
+            head.filename(), head.size_bytes(), head.sha256(), source, [&] { return !ctx->IsCancelled() && !source->stalled(120); }, [&] { ctx->TryCancel(); });
+        JValue detail = JValue::object();
+        detail.set("action", JValue(std::string("upload")));
+        detail.set("filename", JValue(head.filename()));
+        if (r.ok())
+        {
+            // Nothing is read when the device already holds the whole package.
+            istate::UploadUpdateChunk rest;
+            while (reader->Read(&rest)) continue;
+            reply->set_ok((*r).get_bool("ok"));
+            reply->set_error((*r).get_string("error"));
+            reply->set_package_id((*r).get_string("package_id"));
+            reply->set_version((*r).get_string("version"));
+            reply->set_signature_valid((*r).get_bool("signature_valid"));
+            reply->set_compatible((*r).get_bool("compatible"));
+            if (const JValue* w = (*r).find("warnings"))
+                for (const auto& v : w->items()) reply->add_warnings(v.as_string());
+            detail.set("version", JValue(reply->version()));
+        }
+        else { reply->set_error(r.error.message); }
+        detail.set("ok", JValue(reply->ok()));
+        if (!reply->ok()) detail.set("error", JValue(reply->error()));
+        core_.audit().append(head.actor(), "configuration-ui", "update", detail.dump(), core_.clock());
+        core_.audit().persist();
+        core_.timeline().append("update", head.actor(), detail.dump(), core_.clock());
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: install, cancel, reboot, confirm, rollback or discard.
+    /// @param req Action, package and actor.
+    /// @param reply Receives the outcome.
+    /// @return gRPC status.
+    grpc::Status UpdateAction(grpc::ServerContext*, const istate::UpdateActionRequest* req, common::Ack* reply) override
+    {
+        auto r = core_.updates().action(req->action(), req->package_id(), req->actor());
+        reply->set_ok(r.ok());
+        if (r.ok()) { reply->set_json_payload((*r).dump()); }
+        else
+        {
+            reply->set_code(errc_name(r.error.code));
+            reply->set_message(r.error.message);
+        }
         return grpc::Status::OK;
     }
 

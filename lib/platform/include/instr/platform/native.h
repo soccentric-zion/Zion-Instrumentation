@@ -41,22 +41,6 @@ namespace instr
 namespace platform
 {
 
-/// @brief Mount point of the boot partition, where the A/B slot flag files live.
-///
-/// Arches-OS mounts the boot partition at `/boot` on all three wic layouts
-/// (`meta/meta-arches/wic/*.wks`, `part /boot`). This used to be hardcoded to
-/// `/mnt/boot`, which exists on no Arches image -- so on a board without a
-/// U-Boot environment the flag-file fallback wrote slot state into a
-/// non-existent directory and every write failed. instr-ota.service also named
-/// `/mnt/boot` in ReadWritePaths under ProtectSystem=strict, which makes
-/// systemd refuse to start the unit outright. See Task.md D-05.
-///
-/// Overridable via INSTR_BOOT_DIR so a board whose boot partition lands
-/// elsewhere, and the test suite, can point it somewhere else without a rebuild.
-///
-/// @return The boot mount point, without a trailing slash.
-std::string boot_dir();
-
 /// @brief Name of the nftables table Instrumentation owns, and the only one it
 ///        is ever permitted to create or destroy.
 ///
@@ -163,17 +147,6 @@ class NativePlatform : public IPlatform
 /// @brief Enumerate network interfaces.
 /// @return Network interface states.
     std::vector<IfaceInfo> interfaces() override;
-/// @brief Current A/B boot-slot state.
-/// @return The boot-slot state, or an error.
-    Result<BootSlotState> boot_slots() override;
-/// @brief Select a boot slot; @p trial marks it pending confirmation.
-/// @param slot Slot to select ("A"/"B").
-/// @param trial Mark the slot pending confirmation when true.
-    /// @return ok(), or the error encountered.
-    Error set_boot_slot(const std::string& slot, bool trial) override;
-    /// @brief Confirm the currently pending slot as good.
-    /// @return ok(), or the error encountered.
-    Error confirm_boot_slot() override;
 /// @brief Drive a GPIO line (Hardware daemon only, R7).
 /// @param line GPIO line number.
 /// @param value Value to drive.
@@ -300,28 +273,6 @@ class NativePlatform : public IPlatform
     static void read_kmsg_into(int fd, std::vector<std::string>* out, int max_lines);
     std::mutex kmsg_mu_; ///< Serialises /dev/kmsg follow access.
     int kmsg_follow_fd_ = -1; ///< Long-lived /dev/kmsg descriptor (-1 closed).
-
-    // Bootloader environment access (U-Boot fw_printenv/fw_setenv), with a
-    // flag-file fallback for boards that have no U-Boot environment.
-    /// @brief Read a U-Boot environment variable.
-    /// @param var U-Boot variable to read.
-    /// @return The variable value, or an error.
-    Result<std::string> fw_getenv(const std::string& var);
-    /// @brief Write a U-Boot environment variable.
-    /// @param var U-Boot variable to write.
-    /// @param value Value to write.
-    /// @return ok(), or the error encountered.
-    Error fw_setenv(const std::string& var, const std::string& value);
-    /// @brief Probe (once) whether the board has a U-Boot environment.
-    /// @return True when the condition holds; false otherwise.
-    bool have_fw_env();
-    /// @brief Flag-file fallback for boards without U-Boot env.
-    /// @param rel Flag-file relative path.
-    /// @param value Value to record.
-    /// @return ok(), or the error encountered.
-    Error write_boot_file(const std::string& rel, const std::string& value);
-    bool fw_env_checked_ = false; ///< True after the first U-Boot env probe.
-    bool fw_env_present_ = false; ///< Cached U-Boot env availability.
 
     // Network application helpers. Every mutation goes through run_cmd /
     // write_conf, which record what they would do and only execute when

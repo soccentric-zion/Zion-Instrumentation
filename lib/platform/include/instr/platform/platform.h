@@ -140,16 +140,6 @@ struct IfaceInfo
     std::vector<std::string> addrs; ///< Assigned addresses.
 };
 
-/// @brief A/B boot-slot state (rollback and golden boot, REQ §5).
-struct BootSlotState
-{
-    std::string active; ///< "A" / "B".
-    std::string inactive; ///< The other slot.
-    std::string pending; ///< Staged slot awaiting confirmation; empty if none.
-    std::string golden; ///< Fallback slot.
-    uint32_t boot_attempts = 0; ///< Attempts on the pending slot.
-};
-
 /// @brief Memory pressure snapshot.
 struct MemInfo
 {
@@ -235,18 +225,6 @@ class IPlatform
     /// @brief Enumerate network interfaces.
     /// @return Network interface states.
     virtual std::vector<IfaceInfo> interfaces() = 0;
-
-    /// @brief Current A/B boot-slot state.
-    /// @return The boot-slot state, or an error.
-    virtual Result<BootSlotState> boot_slots() = 0;
-    /// @brief Select a boot slot; @p trial marks it pending confirmation.
-    /// @param slot Slot to select ("A"/"B").
-    /// @param trial Mark the slot pending confirmation when true.
-    /// @return ok(), or the error encountered.
-    virtual Error set_boot_slot(const std::string& slot, bool trial) = 0;
-    /// @brief Confirm the currently pending slot as good.
-    /// @return ok(), or the error encountered.
-    virtual Error confirm_boot_slot() = 0;
 
     /// @brief Drive a GPIO line (Hardware daemon only, R7).
     /// @param line GPIO line number.

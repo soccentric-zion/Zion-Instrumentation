@@ -39,9 +39,6 @@ SimulatedPlatform::SimulatedPlatform()
     identity_.hostname_base = "sim-device";
     identity_.identity_secret = "sim-factory-secret";
     identity_.valid = true;
-    slots_.active = "A";
-    slots_.inactive = "B";
-    slots_.golden = "A";
     units_["instr-istate.service"] = true;
 }
 
@@ -198,38 +195,6 @@ std::vector<IfaceInfo> SimulatedPlatform::interfaces()
 {
     std::lock_guard<std::mutex> lk(mu_);
     return ifaces_;
-}
-/// @brief Current A/B boot-slot state.
-/// @return The scripted boot-slot state.
-Result<BootSlotState> SimulatedPlatform::boot_slots()
-{
-    if (fail_boot_slots_) return Result<BootSlotState>::fail(Errc::Io, "simulated bootctl failure", "boot");
-    std::lock_guard<std::mutex> lk(mu_);
-    return Result<BootSlotState>::good(slots_);
-}
-/// @brief Select a boot slot; @p trial marks it pending confirmation.
-/// @param slot Slot to select.
-/// @param trial Mark the slot pending confirmation when true.
-Error SimulatedPlatform::set_boot_slot(const std::string& slot, bool trial)
-{
-    if (fail_boot_slots_) return Error::make(Errc::Io, "simulated set-slot failure", "boot");
-    std::lock_guard<std::mutex> lk(mu_);
-    if (slot != "A" && slot != "B") return Error::make(Errc::InvalidArgument, "bad slot", slot);
-    if (trial) slots_.pending = slot;
-    return Error::none();
-}
-/// @brief Confirm the currently pending slot as good.
-Error SimulatedPlatform::confirm_boot_slot()
-{
-    if (fail_boot_slots_) return Error::make(Errc::Io, "simulated confirm failure", "boot");
-    std::lock_guard<std::mutex> lk(mu_);
-    if (!slots_.pending.empty())
-    {
-        slots_.inactive = slots_.active;
-        slots_.active = slots_.pending;
-        slots_.pending.clear();
-    }
-    return Error::none();
 }
 /// @brief Drive a GPIO line (Hardware daemon only, R7).
 /// @param line GPIO line number.

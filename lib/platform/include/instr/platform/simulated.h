@@ -159,12 +159,6 @@ class SimulatedPlatform : public IPlatform
     {
         fail_unit_start_ = v;
     }
-    /// @brief Fault injection: boot-slot operation failures.
-    /// @param v True to fail boot-slot operations.
-    void fail_boot_slot_ops(bool v)
-    {
-        fail_boot_slots_ = v;
-    }
     /// @brief Replace the whole scripted kernel log.
     /// @param lines Kernel log lines to script.
     void set_kernel_log(const std::vector<std::string>& lines)
@@ -289,17 +283,6 @@ class SimulatedPlatform : public IPlatform
 /// @brief Enumerate network interfaces.
 /// @return Network interface states.
     std::vector<IfaceInfo> interfaces() override;
-/// @brief Current A/B boot-slot state.
-/// @return The boot-slot state, or an error.
-    Result<BootSlotState> boot_slots() override;
-/// @brief Select a boot slot; @p trial marks it pending confirmation.
-/// @param slot Slot to select ("A"/"B").
-/// @param trial Mark the slot pending confirmation when true.
-    /// @return ok(), or the error encountered.
-    Error set_boot_slot(const std::string& slot, bool trial) override;
-/// @brief Confirm the currently pending slot as good.
-    /// @return ok(), or the error encountered.
-    Error confirm_boot_slot() override;
 /// @brief Drive a GPIO line (Hardware daemon only, R7).
 /// @param line GPIO line number.
 /// @param value Value to drive.
@@ -478,7 +461,6 @@ class SimulatedPlatform : public IPlatform
     bool hq_reachable_ = false; ///< Scripted HQ reachability.
     bool fail_watchdog_ = false, fail_gpio_ = false, fail_usb_ = false; ///< Fault-injection flags.
     bool fail_can_ = false, fail_display_ = false, fail_unit_start_ = false; ///< Fault-injection flags.
-    bool fail_boot_slots_ = false; ///< Fault-injection flag for boot-slot ops.
     bool watchdog_running_ = false; ///< Simulated watchdog armed state.
     uint64_t watchdog_pets_ = 0; ///< Pets counted.
     std::map<std::string, bool> leds_; ///< LED states.
@@ -491,7 +473,6 @@ class SimulatedPlatform : public IPlatform
     std::vector<std::string> kernel_log_; ///< Scripted kernel log.
     std::map<std::string, std::vector<std::string>> journal_; ///< Scripted per-unit journal.
     std::vector<std::string> applied_plans_; ///< Recorded network plans.
-    BootSlotState slots_; ///< Simulated A/B slot state.
 };
 
 } // namespace platform

@@ -1,0 +1,174 @@
+// ============================================================================
+//  Arches Instrumentation
+//
+//  Copyright (C) 2026 SOCCENTRIC
+//  Author: Sandesh Ghimire (sandesh@soccentric)
+//
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
+//
+//  NO WARRANTY:
+//  This software is provided "AS IS", without warranty of any kind, either
+//  express or implied, including but not limited to the warranties of
+//  merchantability, fitness for a particular purpose, and non-infringement.
+//  In no event shall SOCCENTRIC be liable for any claim, damages, or other
+//  liability arising from the use of this software.
+// ============================================================================
+/**
+ * @file test/integration/update.cpp
+ * @brief OS updates end to end: Configuration API → istate → ota spoke → OTA agent, all over real sockets (REQ §7.9, §12)
+ * @author Sandesh Ghimire (sandesh@soccentric)
+ * @date 2026
+ * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
+ */
+
+#include <gtest/gtest.h>
+
+#include "../support/update_stack.h"
+
+using namespace instr;
+using namespace instr_test;
+
+namespace
+{
+/// @brief The stack on an in-process agent.
+struct Update : ::testing::Test
+{
+    TempDir dir;
+    FakeOtaAgent device{dir.path + "/agent.sock"};
+    UpdateStack s{device.target()};
+};
+} // namespace
+
+/// @brief Agent gone, then ota daemon gone: available=false, a reason, and no slots.
+TEST_F(Update, StatusIsHonestWhenNobodyAnswers)
+{
+    ASSERT_TRUE(s.status().available()) << s.status().error();
+    device.stop();
+    auto r = s.status();
+    EXPECT_FALSE(r.available());
+    EXPECT_NE(r.error().find("agent unreachable"), std::string::npos) << r.error();
+    EXPECT_EQ(r.slots_size(), 0);
+    s.stop_spoke();
+    ASSERT_TRUE(wait_until([&] { return s.status().error().find("not connected") != std::string::npos; })) << s.status().error();
+    EXPECT_FALSE(s.status().available());
+}
+
+/// @brief Upload, install and reboot through the three calls.
+TEST_F(Update, UploadInstallReboot)
+{
+    const std::string swu = fake_package("2.0.0", 1500000);
+    auto r = s.upload(swu, 0, 256 * 1024);
+    ASSERT_TRUE(r.ok()) << r.error();
+    EXPECT_EQ(r.version(), "2.0.0");
+    EXPECT_TRUE(r.signature_valid());
+    EXPECT_TRUE(r.compatible());
+    EXPECT_EQ(device.uploads[r.package_id()].data, swu);
+    EXPECT_EQ(s.status().package_id(), r.package_id());
+    EXPECT_TRUE(s.action("install", r.package_id()).ok());
+    ASSERT_TRUE(wait_until([&] { return s.status().phase() == "awaiting-reboot"; }));
+    auto st = s.status();
+    EXPECT_EQ(st.percent(), 100u);
+    EXPECT_EQ(st.slots(1).health(), "pending-boot");
+    EXPECT_TRUE(st.slots(1).next_boot());
+    EXPECT_TRUE(s.action("reboot").ok());
+    EXPECT_EQ(device.reboots, 1);
+}
+
+/// @brief The browser goes away in the middle; sending the file again only sends the rest.
+TEST_F(Update, InterruptedUploadIsResumed)
+{
+    const std::string swu = fake_package("2.0.0", 2000000);
+    auto r = s.upload(swu, 1000000);
+    EXPECT_FALSE(r.ok());
+    ASSERT_TRUE(wait_until([&] {
+        if (s.status().phase() != "idle") return false;
+        std::lock_guard<std::mutex> lk(device.mu);
+        return !device.uploads.empty();
+    }));
+    r = s.upload(swu);
+    ASSERT_TRUE(r.ok()) << r.error();
+    EXPECT_GT(device.offsets.back(), 0u);
+    EXPECT_EQ(device.uploads[r.package_id()].data, swu);
+    // A third time nothing is sent, and the caller still gets its answer.
+    const size_t calls = device.offsets.size();
+    r = s.upload(swu);
+    EXPECT_TRUE(r.ok()) << r.error();
+    EXPECT_EQ(device.offsets.size(), calls);
+}
+
+/// @brief The ota daemon dies during an upload: the caller hears of it instead of waiting forever.
+TEST_F(Update, LostSpokeEndsTheUpload)
+{
+    grpc::ClientContext c;
+    istate::UploadUpdateReply r;
+    auto w = s.api->UploadUpdate(&c, &r);
+    istate::UploadUpdateChunk m;
+    m.set_size_bytes(1000000);
+    m.set_sha256(std::string(64, 'a'));
+    w->Write(m);
+    m.Clear();
+    m.set_data(std::string(1000, 'x'));
+    w->Write(m);
+    ASSERT_TRUE(wait_until([&] { return s.status().phase() == "uploading"; }));
+    s.stop_spoke();
+    while (w->Write(m)) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const grpc::Status st = w->Finish();
+    EXPECT_FALSE(r.ok());
+    EXPECT_TRUE(!st.ok() || !r.error().empty());
+}
+
+/// @brief Malformed uploads and unknown actions are refused with a reason.
+TEST_F(Update, BadCallsAreRefused)
+{
+    EXPECT_FALSE(s.action("format-disk").ok());
+    EXPECT_FALSE(s.action("install", "../../etc").ok());
+    EXPECT_NE(s.action("reboot").message().find("1011"), std::string::npos);
+    EXPECT_NE(s.upload(fake_package("2.0.0", 5000, "UNSIGNED")).error().find("signature"), std::string::npos);
+    EXPECT_NE(s.upload(fake_package("2.0.0", 900000), 0, 300 * 1024).error().find("256 KiB"), std::string::npos);
+    grpc::ClientContext c;
+    istate::UploadUpdateReply r;
+    auto w = s.api->UploadUpdate(&c, &r);
+    w->Write(istate::UploadUpdateChunk()); // no size
+    w->WritesDone();
+    EXPECT_EQ(w->Finish().error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+}
+
+/// @brief Nobody can read a package without its transfer id.
+TEST_F(Update, FetchPackageNeedsAnOffer)
+{
+    auto hub = ota::OtaHub::NewStub(grpc::CreateChannel("unix:" + s.dir.path + "/run/ota.sock", grpc::InsecureChannelCredentials()));
+    grpc::ClientContext c;
+    ota::PackageRequest q;
+    q.set_transfer_id("guess");
+    auto rd = hub->FetchPackage(&c, q);
+    ota::PackageData d;
+    EXPECT_FALSE(rd->Read(&d));
+    EXPECT_EQ(rd->Finish().error_code(), grpc::StatusCode::NOT_FOUND);
+}
+
+/// @brief The same against the real zion-ota-agent.
+TEST(RealAgentUpdate, UploadResumeInstall)
+{
+    if (!RealAgent::binary()) GTEST_SKIP() << "ZION_OTA_AGENT does not name a zion-ota-agent binary";
+    RealAgent device;
+    UpdateStack s(device.target());
+    auto st = s.status();
+    ASSERT_TRUE(st.available()) << st.error();
+    ASSERT_EQ(st.slots_size(), 2);
+    EXPECT_EQ(st.slots(0).os_version(), "1.0.0");
+    EXPECT_EQ(st.slots(0).health(), "confirmed");
+    EXPECT_FALSE(s.upload(device.package("2.0.0", 5000, false)).ok());
+
+    const std::string swu = device.package("2.0.0", 3000000);
+    EXPECT_FALSE(s.upload(swu, 1500000).ok());
+    wait_until([&] { return s.status().phase() == "idle"; });
+    auto r = s.upload(swu);
+    ASSERT_TRUE(r.ok()) << r.error();
+    EXPECT_EQ(r.version(), "2.0.0");
+    auto a = s.action("install", r.package_id());
+    ASSERT_TRUE(a.ok()) << a.message();
+    ASSERT_TRUE(wait_until([&] { return s.status().phase() == "awaiting-reboot"; })) << s.status().ShortDebugString();
+    st = s.status();
+    EXPECT_EQ(st.slots(1).health(), "pending-boot");
+    EXPECT_TRUE(st.slots(1).next_boot());
+}

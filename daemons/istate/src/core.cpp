@@ -25,6 +25,7 @@
 
 #include "instr/alarms_gen.h"
 
+#include <chrono>
 #include <future>
 
 #include "instr/common/version_gen.h"
@@ -330,9 +331,10 @@ void IstateCore::on_spoke_msg(const transport::GenericSpokeMsg& msg)
 /// @param daemon Spoke to relay to.
 /// @param cmd Command to run.
 /// @return Resolves with the ack JSON when the spoke answers.
-std::future<std::string> IstateCore::relay_command(const std::string& daemon, const common::Command& cmd)
+std::future<std::string> IstateCore::relay_command(const std::string& daemon, const common::Command& cmd, uint64_t* id_out)
 {
     auto pending = std::make_shared<PendingRelay>();
+    pending->daemon = daemon;
     std::future<std::string> fut = pending->promise.get_future();
     uint64_t id;
     {
@@ -340,6 +342,7 @@ std::future<std::string> IstateCore::relay_command(const std::string& daemon, co
         id = next_relay_id_++;
         pending_relays_[id] = pending;
     }
+    if (id_out) *id_out = id;
     common::Command c = cmd;
     c.set_id(id);
     transport::GenericHubMsg m;
@@ -348,10 +351,76 @@ std::future<std::string> IstateCore::relay_command(const std::string& daemon, co
     if (relay_to_spoke_ && !relay_to_spoke_(daemon, m))
     {
         std::lock_guard<std::mutex> lk(relay_mu_);
-        pending_relays_.erase(id);
-        pending->promise.set_value("{\"ok\":false,\"error\":{\"code\":\"unavailable\",\"message\":\"spoke not connected\"}}");
+        // Gone already when the session ended meanwhile: on_spoke_gone() answered it.
+        if (pending_relays_.erase(id)) pending->promise.set_value("{\"ok\":false,\"error\":{\"code\":\"unavailable\",\"message\":\"spoke not connected\"}}");
     }
     return fut;
+}
+
+/// @brief Stop waiting for a relay.
+/// @param id Relay id from relay_command().
+void IstateCore::forget_relay(uint64_t id)
+{
+    std::lock_guard<std::mutex> lk(relay_mu_);
+    pending_relays_.erase(id);
+}
+
+/// @brief A spoke's session ended: fail what was waiting for it.
+/// @param daemon Spoke that went away.
+void IstateCore::on_spoke_gone(const std::string& daemon)
+{
+    std::vector<std::shared_ptr<PendingRelay>> lost;
+    {
+        std::lock_guard<std::mutex> lk(relay_mu_);
+        for (auto it = pending_relays_.begin(); it != pending_relays_.end();)
+        {
+            if (it->second->daemon != daemon)
+            {
+                ++it;
+                continue;
+            }
+            lost.push_back(it->second);
+            it = pending_relays_.erase(it);
+        }
+    }
+    for (auto& p : lost) p->promise.set_value("{\"ok\":false,\"error\":{\"code\":\"unavailable\",\"message\":\"the " + daemon + " daemon went away before it answered\"}}");
+}
+
+/// @brief Run a spoke command and wait for its answer.
+/// @param daemon Spoke to call.
+/// @param op Command name.
+/// @param args Its arguments.
+/// @param timeout_s Longest wait; 0 = as long as the spoke stays connected.
+/// @param keep_going Polled while waiting; false gives up.
+/// @return The answer's data, or the error.
+Result<JValue> IstateCore::call_spoke(const std::string& daemon, const std::string& op, const JValue& args, int timeout_s, const std::function<bool()>& keep_going)
+{
+    using R = Result<JValue>;
+    if (!relay_to_spoke_) return R::fail(Errc::Unavailable, "the " + daemon + " daemon is not connected", op);
+    common::Command cmd;
+    cmd.set_op(op);
+    cmd.set_json_args(args.dump());
+    cmd.set_issued_by("istate");
+    uint64_t id = 0;
+    auto fut = relay_command(daemon, cmd, &id);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+    while (fut.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+    {
+        const bool late = timeout_s > 0 && std::chrono::steady_clock::now() >= deadline;
+        if (!late && (!keep_going || keep_going())) continue;
+        forget_relay(id);
+        return late ? R::fail(Errc::Unavailable, "the " + daemon + " daemon did not answer in time", op) : R::fail(Errc::Unavailable, "aborted", op);
+    }
+    auto j = json_parse(fut.get());
+    if (!j.ok()) return R::fail(j.error);
+    const JValue* data = (*j).find("data");
+    if ((*j).get_bool("ok")) return R::good(data ? *data : JValue());
+    const JValue* err = (*j).find("error");
+    const std::string code = err ? err->get_string("code") : "";
+    Errc c = Errc::Internal;
+    for (int i = int(Errc::InvalidArgument); i <= int(Errc::Internal); ++i)
+        if (code == errc_name(Errc(i))) c = Errc(i);
+    return R::fail(c, err ? err->get_string("message") : "no reason given", op);
 }
 
 /// @brief Complete a pending relay with a spoke's ack.

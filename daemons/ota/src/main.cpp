@@ -21,7 +21,10 @@
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
+#include <sys/stat.h>
+
 #include <cstdio>
+#include <cstdlib>
 
 #include "instr/common/config_sink.h"
 #include "instr/common/daemon_skeleton.h"
@@ -30,7 +33,6 @@
 #include "instr/common/version_gen.h"
 #include "instr/ctrl/ctrl.h"
 #include "instr/ota/daemon.h"
-#include "instr/platform/factory.h"
 #include "instr/common/filesystem.h"
 
 /// @brief Daemon entry: parse args, wire domain/transport, serve until stopped.
@@ -39,9 +41,9 @@ int main(int argc, char** argv)
     auto args = instr::parse_daemon_args(argc, argv, "ota");
     if (args.help)
     {
-        std::printf("ota — SWUpdate-based update manager (Arches Instrumentation)\n"
+        std::printf("ota — client of the Zion OTA agent (Arches Instrumentation)\n"
                     "usage: ota [--socket PATH] [--hub PATH] [--root PATH]\n"
-                    "       [--platform native|simulated] [--help]\n");
+                    "       [--help]\n");
         return 0;
     }
     std::atomic<bool> stop{false};
@@ -51,19 +53,10 @@ int main(int argc, char** argv)
     instr::Logger log(sink, ts);
     const std::string& root = args.root; // "" is the real root; see DaemonArgs::root
     instr::NativeFileSystem fs;
-    // §5: the same binary runs against the simulated platform on a build host.
-    bool platform_known = true;
-    auto plat_owned = instr::platform::make_platform(args.platform, root, &platform_known);
-    if (!platform_known) log.warning(args.name, "unknown --platform '" + args.platform + "', using native");
-    instr::platform::IPlatform& plat = *plat_owned;
-    instr::ota::OtaConfig cfg;
-    cfg.min_version = "0.0.0";
-    cfg.confirm_timeout_s = 600;
-    instr::ota::OtaCore core(fs, plat, ts, cfg);
-    core.set_secret_provider([] { return std::string(); }); // istate injects via relay
-    core.set_running_version_provider([] { return std::string(INSTR_VERSION); });
-    core.set_clock_provider([&ts] { return ts.mono_ns(); });
-    core.set_wall_provider([&ts] { return ts.wall_ns() / 1'000'000'000ll; });
+    umask(0077); // /pst/state/ota is this daemon's alone
+    const char* agent_env = ::getenv("INSTR_OTA_AGENT_TARGET"); // tests, or a development agent
+    instr::ota::AgentClient agent(agent_env ? std::string(agent_env) : instr::transport::uds_target(root + "/run/zion-ota/agent.sock"));
+    instr::ota::OtaCore core(fs, agent, ts, log, root + "/pst/state/ota");
     // The daemon's JSON Schema ships in the image; the configuration itself
     // arrives from istate over the channel (R4), never read from a file here.
     auto cfg_schema = instr::load_daemon_schema(fs, root, "ota");
@@ -84,17 +77,13 @@ int main(int argc, char** argv)
     if (cfg_schema.ok()) spoke.set_schema(*cfg_schema);
     spoke.start();
 
-    // The confirmation deadline is only real if something watches it: this is
-    // what rolls an unconfirmed update back automatically (§7.9, §11).
-    instr::PeriodicWorker ticker("ota-tick", core.tick_interval_s(), [&] {
-        auto ev = core.engine().tick(ts.mono_ns());
-        if (ev) log.warning("ota", ev->stage + ": " + ev->message);
-    });
-    core.set_config_listener([&](double interval_s) { ticker.set_interval_s(interval_s); });
+    // Notices trial, confirmed and rolled back; the agent itself decides them.
+    instr::PeriodicWorker ticker("ota-tick", 10.0, [&] { core.poll(); });
     ticker.start();
 
     instr::sd_notify_ready();
     instr::run_until_stop(stop, {});
+    core.stop(); // first: the ticker may be waiting for the agent
     ticker.stop();
     spoke.stop();
     ctrl.stop();

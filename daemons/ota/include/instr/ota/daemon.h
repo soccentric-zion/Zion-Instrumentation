@@ -15,158 +15,211 @@
 // ============================================================================
 /**
  * @file daemons/ota/include/instr/ota/daemon.h
- * @brief ota daemon facade: core + command table + spoke
+ * @brief ota daemon facade: agent client, command table and spoke (REQ §7.9)
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
 #pragma once
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 
 #include "instr/common/command_table.h"
 #include "instr/common/config_sink.h"
-#include "instr/common/periodic.h"
+#include "instr/common/filesystem.h"
+#include "instr/common/log.h"
+#include "instr/common/timestamps.h"
+#include "instr/ota/agent_client.h"
 #include "instr/ota/domain.h"
 #include "instr/transport/transport.h"
 #include "ota.grpc.pb.h"
 
 namespace instr
 {
-/// @brief OTA daemon: signed update pipeline with rollback (§7.9, §11).
+/// @brief OTA daemon: client of Zion-OTA-Agent (§7.9, §11).
 namespace ota
 {
 using namespace domain;
 using namespace instr::transport;
 
-/// @brief OTA domain core: engine wrapper plus injected providers and spoke routing.
+/// @brief Progress or state change reported to istate.
+struct OtaProgressEvent
+{
+    std::string stage;          ///< Install phase, or trial / confirmed / rolled_back.
+    double progress = 0;        ///< 0..1.
+    std::string message;        ///< Human-readable detail.
+    std::string from_version;   ///< Version updated from.
+    std::string to_version;     ///< Version updating to.
+};
+
+/// @brief Reads a package chunk by chunk.
+class PackageReader
+{
+  public:
+    virtual ~PackageReader() = default;
+    /// @brief Next chunk, at most 256 KiB; empty at the end.
+    /// @return The chunk, or why the source broke.
+    virtual Result<std::string> next() = 0;
+};
+
+/// @brief Arguments of the "upload" command.
+struct UploadJob
+{
+    std::string transfer_id;   ///< Names the package istate offers.
+    std::string filename;      ///< Informational.
+    uint64_t size_bytes = 0;   ///< Whole package.
+    std::string sha256;        ///< Lowercase hex; empty = unknown, and then no resume.
+};
+
+/// @brief What the daemon does: passes updates to the agent and keeps track of them.
+///
+/// It never touches a slot, the bootloader environment or a package file.
 class OtaCore
 {
   public:
-    /// @brief Bind the core to storage, platform, a clock and the initial policy.
+    /// @brief Opens the package at an offset.
+    using FetchFn = std::function<Result<std::unique_ptr<PackageReader>>(uint64_t offset)>;
+
+    /// @brief Bind the core.
     /// @param fs Storage backend.
-    /// @param plat Platform.
+    /// @param agent Client of the OTA agent.
     /// @param ts Clock.
-    /// @param cfg Initial policy.
-    OtaCore(IFileSystem& fs, platform::IPlatform& plat, TimeSource& ts, const OtaConfig& cfg) : engine_(fs, plat, ts, cfg)
-    {
-    }
+    /// @param log Logger.
+    /// @param state_dir Private directory, /pst/state/ota on a device.
+    OtaCore(IFileSystem& fs, AgentClient& agent, TimeSource& ts, Logger& log, std::string state_dir);
+    ~OtaCore();
+    OtaCore(const OtaCore&) = delete;
+    OtaCore& operator=(const OtaCore&) = delete;
 
     /// @brief Apply an istate-delivered config document (§7.9, §9; validates values).
     /// @param doc Parsed, schema-validated document.
     /// @return ok(), or an error describing why the values were refused.
-    Error apply_config(const ConfigDocument& doc)
+    Error apply_config(const ConfigDocument& doc);
+    /// @brief Current policy.
+    OtaConfig config() const;
+
+    /// @brief Slots, phase and staged package, straight from the agent.
+    /// @return JSON: available, error, slots, phase, percent, package_id, package_version, detail.
+    JValue status();
+    /// @brief Send a package to the agent and inspect it.
+    ///
+    /// Resumes what the agent already holds of the same package. A package that is
+    /// unsigned, or built for other hardware, is deleted again.
+    /// @param job What to send.
+    /// @param fetch Package source.
+    /// @return JSON: ok, error, package_id, version, signature_valid, compatible, warnings.
+    Result<JValue> upload(const UploadJob& job, const FetchFn& fetch);
+    /// @brief Inspect a staged package.
+    /// @param package_id Staged package.
+    Result<JValue> inspect(const std::string& package_id);
+    /// @brief Install a staged package into the inactive slot.
+    /// @param package_id Staged package.
+    /// @param unattended True when nobody is watching: maintenance windows apply.
+    Result<JValue> install(const std::string& package_id, bool unattended);
+    /// @brief Cancel the upload or install in progress.
+    Error cancel();
+    /// @brief Delete a staged package.
+    /// @param package_id Package to delete.
+    Error discard(const std::string& package_id);
+    /// @brief The agent.
+    AgentClient& agent()
     {
-        OtaConfig c;
-        c.min_version = doc.get_string("min_version", "0.0.0");
-        c.confirm_timeout_s = doc.get_double("confirm_timeout_s", 600.0);
-        c.bandwidth_limit_bytes_per_s = uint64_t(doc.get_int("bandwidth_limit_bytes_per_s", 0));
-        for (size_t i = 0;; ++i)
-        {
-            const std::string b = "maintenance_windows." + std::to_string(i) + ".";
-            if (!doc.has(b + "day")) break;
-            OtaConfig::Window w;
-            w.day = doc.get_string(b + "day", "*");
-            w.start = doc.get_string(b + "start");
-            w.end = doc.get_string(b + "end");
-            if (w.start.empty() || w.end.empty()) return Error::make(Errc::InvalidArgument, "maintenance window " + std::to_string(i) + " needs start and end", "ota config");
-            c.windows.push_back(w);
-        }
-        if (c.confirm_timeout_s <= 0) return Error::make(Errc::InvalidArgument, "confirm_timeout_s must be > 0", "ota config");
-        tick_interval_s_ = doc.get_double("tick_interval_s", 5.0);
-        engine_.set_config(c);
-        engine_.set_swupdate_binary(doc.get_string("swupdate_binary", "/usr/bin/swupdate"));
-        if (on_config_) on_config_(tick_interval_s_);
-        return Error::none();
+        return agent_;
     }
-    /// @brief Install a callback fired when a new config is accepted (tick interval).
-    /// @param f Config-accepted listener (receives the tick interval).
-    void set_config_listener(std::function<void(double)> f)
+    /// @brief Clock.
+    TimeSource& clock()
     {
-        on_config_ = std::move(f);
-    }
-    /// @brief Periodic tick interval from the config.
-    double tick_interval_s() const
-    {
-        return tick_interval_s_;
+        return ts_;
     }
 
-    /// @brief Engine access.
-    /// @return Engine access.
-    OtaEngine& engine()
-    {
-        return engine_;
-    }
-    /// @brief Hooks the table needs; provided by the wiring layer.
-    /// @{
-    /// @param f Enrollment-secret provider.
-    void set_secret_provider(std::function<std::string()> f)
-    {
-        secret_ = std::move(f);
-    }
-    void set_running_version_provider(std::function<std::string()> f)
-    {
-        running_ = std::move(f);
-    }
-    void set_clock_provider(std::function<uint64_t()> f)
-    {
-        clock_fn_ = std::move(f);
-    }
-    void set_wall_provider(std::function<int64_t()> f)
-    {
-        wall_fn_ = std::move(f);
-    }
-    /// @}
-    /// @brief Current enrollment secret (empty when no provider).
-    /// @return The current enrollment secret (empty when no provider).
-    std::string secret() const
-    {
-        return secret_ ? secret_() : std::string();
-    }
-    /// @brief Currently running version ("0.0.0" when unknown).
-    /// @return The currently running version ("0.0.0" when unknown).
-    std::string running_version() const
-    {
-        return running_ ? running_() : std::string("0.0.0");
-    }
-    /// @brief Current monotonic time.
-    uint64_t now_mono() const
-    {
-        return clock_fn_ ? clock_fn_() : 0;
-    }
-    /// @brief Current wall seconds.
-    int64_t wall_now_s() const
-    {
-        return wall_fn_ ? wall_fn_() : 0;
-    }
-    /// @brief Route engine progress events to the spoke.
-    /// @param f Spoke event routing sink.
-    void set_spoke_sink(std::function<void(const OtaProgressEvent&)> f)
-    {
-        spoke_sink_ = std::move(f);
-        engine_.set_event_sink([this](const OtaProgressEvent& ev) {
-            if (spoke_sink_) spoke_sink_(ev);
-        });
-    }
-    /// @brief Render engine state as JSON (ctrl "status").
-    /// @return The engine state as JSON.
-    std::string status_json() const;
+    /// @brief Periodic look at the slots: reports trial, confirmed and rolled back once each.
+    void poll();
+    /// @brief Route progress events.
+    /// @param f Receives each event.
+    void set_event_sink(std::function<void(const OtaProgressEvent&)> f);
+    /// @brief Abort what is running and join the watcher.
+    void stop();
 
   private:
-    OtaEngine engine_;                     ///< Update engine.
-    std::function<void(const OtaProgressEvent&)> spoke_sink_;   ///< Spoke event routing.
-    std::function<std::string()> secret_;       ///< Enrollment-secret provider.
-    std::function<std::string()> running_;      ///< Running-version provider.
-    std::function<uint64_t()> clock_fn_;        ///< Monotonic provider.
-    std::function<int64_t()> wall_fn_;          ///< Wall-clock provider.
-    double tick_interval_s_ = 5.0;         ///< Periodic tick cadence.
-    std::function<void(double)> on_config_;     ///< Config-accepted listener.
+    /// @brief What must survive a restart.
+    struct Saved
+    {
+        std::string package_id;        ///< Staged package.
+        std::string package_version;   ///< Its version.
+        std::string slot;              ///< Slot last seen running.
+        std::string health;            ///< Its health then.
+        std::string version;           ///< Its version then.
+    };
+    /// @brief Send an event to the sink.
+    void emit(const OtaProgressEvent& ev);
+    /// @brief Write saved_ (mu_ held).
+    void save_locked();
+    /// @brief Forget a package (takes mu_).
+    void forget_package(const std::string& package_id);
+    /// @brief Follow the agent's install unless that is already happening.
+    void ensure_watching();
+    /// @brief Body of the watcher thread.
+    void watch_loop();
+    /// @brief The transfer itself, with resume.
+    /// @return Package id.
+    Result<std::string> transfer(const UploadJob& job, const FetchFn& fetch);
+
+    IFileSystem& fs_;           ///< Storage backend.
+    AgentClient& agent_;        ///< OTA agent.
+    TimeSource& ts_;            ///< Clock.
+    Logger& log_;               ///< Logger.
+    std::string state_path_;    ///< File behind saved_.
+
+    mutable std::mutex mu_;     ///< Guards everything below up to watch_mu_.
+    OtaConfig cfg_;             ///< Policy.
+    Saved saved_;               ///< Persistent state.
+    std::string phase_;         ///< Last phase the watcher saw.
+    uint32_t percent_ = 0;      ///< Last percentage the watcher saw.
+    std::string failure_;       ///< Why the last install failed.
+    std::function<void(const OtaProgressEvent&)> sink_;   ///< Event sink.
+
+    std::mutex watch_mu_;       ///< Guards watcher_.
+    std::thread watcher_;       ///< Follows the agent's install events.
+    std::atomic<bool> watching_{false};     ///< The watcher is running.
+    std::atomic<bool> stopping_{false};     ///< stop() was called.
+    std::atomic<bool> uploading_{false};    ///< One upload at a time.
+    std::atomic<bool> cancel_upload_{false};   ///< cancel() was called for it.
+    std::atomic<uint64_t> upload_done_{0};  ///< Bytes the agent holds.
+    std::atomic<uint64_t> upload_total_{0}; ///< Bytes expected.
 };
 
-/// @brief Build the ota ctrl command table (status, receive, verify, stage, apply, confirm).
+/// @brief Build the ota ctrl command table.
 /// @param core Domain core the table reads from.
 /// @return The command table.
 CommandTable build_ota_table(OtaCore* core);
+
+/// @brief Runs tasks one after another on its own thread.
+class TaskQueue
+{
+  public:
+    /// @brief Start the thread.
+    TaskQueue();
+    ~TaskQueue();
+    /// @brief Add a task.
+    /// @param f Work to run.
+    void post(std::function<void()> f);
+    /// @brief Finish the running task, drop the rest, join.
+    void stop();
+
+  private:
+    std::mutex mu_;                             ///< Guards tasks_ and stopped_.
+    std::condition_variable cv_;                ///< Wakes the thread.
+    std::deque<std::function<void()>> tasks_;   ///< Waiting tasks.
+    bool stopped_ = false;                      ///< Set by stop().
+    std::thread thread_;                        ///< Worker.
+};
 
 /// @brief Spoke: transport to istate plus the schema-validated config sink.
 class OtaSpoke
@@ -179,9 +232,10 @@ class OtaSpoke
     /// @param hub_target istate gRPC target.
     /// @param build_version Build version to advertise.
     OtaSpoke(OtaCore* core, Logger* log, const CommandTable* table, const std::string& hub_target, const std::string& build_version);
+    ~OtaSpoke();
     /// @brief Start the channel.
     void start();
-    /// @brief Stop the channel.
+    /// @brief Stop the channel and abort what is running.
     void stop();
     /// @brief True while registered with istate.
     bool registered() const
@@ -199,15 +253,28 @@ class OtaSpoke
     /// @brief Queue a progress event to istate.
     /// @param ev Progress event to queue.
     void send_event(const OtaProgressEvent& ev);
-    /// @brief Queue a state report to istate.
-    void send_status();
 
   private:
+    /// @brief Run one command and ack it.
+    void run(const common::Command& cmd);
+    /// @brief The "upload" command: the only one that needs istate's package stream.
+    CommandResult run_upload(const std::string& json_args);
+
     OtaCore* core_;                        ///< Domain core (not owned).
     Logger* log_;                          ///< Logger (not owned).
     const CommandTable* table_;            ///< Command table (not owned).
     std::unique_ptr<ConfigSink> config_sink_;    ///< Validates and applies config deliveries.
+    std::unique_ptr<OtaHub::Stub> hub_;    ///< For FetchPackage, beside the channel.
+    std::mutex fetch_mu_;                  ///< Guards fetch_ctx_.
+    grpc::ClientContext* fetch_ctx_ = nullptr;   ///< Package stream in flight.
+    bool stopped_ = false;                 ///< No new package stream (guarded by fetch_mu_).
     std::unique_ptr<SpokeChannel<ota::OtaHub, ota::OtaSpokeFrame, ota::OtaHubFrame>> channel_;   ///< gRPC channel to istate.
+    // An upload takes minutes and an inspection seconds. They have their own
+    // threads so that status and cancel still answer, and so that the channel
+    // keeps answering liveness pings.
+    std::unique_ptr<TaskQueue> uploads_;   ///< Runs "upload".
+    std::unique_ptr<TaskQueue> packages_;  ///< Runs "install" and "inspect".
+    std::unique_ptr<TaskQueue> commands_;  ///< Runs everything else.
 };
 
 } // namespace ota
