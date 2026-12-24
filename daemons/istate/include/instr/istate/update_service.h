@@ -28,6 +28,7 @@
 
 #include "instr/common/json.h"
 #include "instr/istate/package_source.h"
+#include "instr/istate/update_flow.h"
 
 namespace instr
 {
@@ -38,7 +39,7 @@ namespace istate
 class IstateCore;
 
 /// @brief Relays update calls to the ota spoke, which passes them to Zion-OTA-Agent.
-class UpdateService
+class UpdateService : public UpdateBackend
 {
   public:
     /// @brief Bind the service.
@@ -49,7 +50,7 @@ class UpdateService
 
     /// @brief The spoke's "status" document.
     /// @return JSON, or Unavailable when the ota daemon is not there.
-    Result<JValue> status();
+    Result<JValue> status() override;
     /// @brief Send a package to the agent; blocks until it is staged and inspected.
     /// @param filename Informational.
     /// @param size_bytes Package size.
@@ -58,11 +59,16 @@ class UpdateService
     /// @param keep_going Polled while waiting; false aborts.
     /// @param unblock Makes a hanging read of the source return; may be null.
     /// @return The spoke's "upload" document.
-    Result<JValue> upload(const std::string& filename, uint64_t size_bytes, const std::string& sha256, std::shared_ptr<PackageSource> source, const std::function<bool()>& keep_going, const std::function<void()>& unblock = nullptr);
+    Result<JValue> upload(const std::string& filename, uint64_t size_bytes, const std::string& sha256, std::shared_ptr<PackageSource> source, const std::function<bool()>& keep_going, const std::function<void()>& unblock);
+    /// @brief Same, for a source that never hangs.
+    Result<JValue> upload(const std::string& filename, uint64_t size_bytes, const std::string& sha256, std::shared_ptr<PackageSource> source, const std::function<bool()>& keep_going) override
+    {
+        return upload(filename, size_bytes, sha256, std::move(source), keep_going, nullptr);
+    }
     /// @brief Run another spoke command.
     /// @param op Command name.
     /// @param args Its arguments.
-    Result<JValue> command(const std::string& op, const JValue& args);
+    Result<JValue> command(const std::string& op, const JValue& args) override;
     /// @brief An operator's action from the local UI; audited.
     /// @param action install / cancel / reboot / confirm / rollback / discard.
     /// @param package_id Staged package, for install and discard.

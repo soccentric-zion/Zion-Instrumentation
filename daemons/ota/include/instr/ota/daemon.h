@@ -104,6 +104,9 @@ class OtaCore
     Error apply_config(const ConfigDocument& doc);
     /// @brief Current policy.
     OtaConfig config() const;
+    /// @brief Why an unattended install may not start now.
+    /// @return The reason, or empty when it may.
+    std::string hold_reason() const;
 
     /// @brief Slots, phase and staged package, straight from the agent.
     /// @return JSON: available, error, slots, phase, percent, package_id, package_version, detail.
@@ -179,6 +182,7 @@ class OtaCore
 
     mutable std::mutex mu_;     ///< Guards everything below up to watch_mu_.
     OtaConfig cfg_;             ///< Policy.
+    bool configured_ = false;   ///< istate delivered cfg_; until then the windows are not known.
     Saved saved_;               ///< Persistent state.
     std::string phase_;         ///< Last phase the watcher saw.
     uint32_t percent_ = 0;      ///< Last percentage the watcher saw.

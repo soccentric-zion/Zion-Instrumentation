@@ -2,6 +2,7 @@
 set(DAEMON_SRC
   src/config_service.cpp
   src/core.cpp
+  src/device_ops.cpp
   src/hq_commands.cpp
   src/hq_outbox.cpp
   src/hq_spool.cpp
@@ -14,6 +15,7 @@ set(DAEMON_SRC
   src/provisioning.cpp
   src/pst.cpp
   src/table.cpp
+  src/update_flow.cpp
   src/update_service.cpp)
 add_library(instr_istate_lib STATIC ${DAEMON_SRC})
 target_include_directories(instr_istate_lib PUBLIC include)

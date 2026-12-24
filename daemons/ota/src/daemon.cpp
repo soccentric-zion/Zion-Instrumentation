@@ -115,7 +115,15 @@ Error OtaCore::apply_config(const ConfigDocument& doc)
     }
     std::lock_guard<std::mutex> lk(mu_);
     cfg_ = c;
+    configured_ = true;
     return Error::none();
+}
+
+std::string OtaCore::hold_reason() const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!configured_) return "waiting for the update policy";
+    return in_maintenance_window(cfg_.windows, ts_.wall_ns() / 1'000'000'000ll) ? "" : "waiting for the maintenance window";
 }
 
 OtaConfig OtaCore::config() const
@@ -229,7 +237,7 @@ Result<std::string> OtaCore::transfer(const UploadJob& job, const FetchFn& fetch
     for (int attempt = 0; attempt < kUploadAttempts; ++attempt)
     {
         if (attempt > 0) pause(stopping_, cancel_upload_, 1000);
-        if (stopping_ || cancel_upload_) return Result<std::string>::fail(Errc::Unavailable, "upload cancelled", "upload");
+        if (stopping_ || cancel_upload_) return Result<std::string>::fail(cancel_upload_ ? Errc::Busy : Errc::Unavailable, "upload cancelled", "upload");
         auto held = agent_.upload_state(spec.upload_id);
         if (!held.ok())
         {
@@ -265,7 +273,7 @@ Result<std::string> OtaCore::transfer(const UploadJob& job, const FetchFn& fetch
         if (last.code != Errc::Unavailable) break;
         log_.warning("ota", "upload interrupted: " + last.message);
     }
-    if (cancel_upload_) return Result<std::string>::fail(Errc::Unavailable, "upload cancelled", "upload");
+    if (cancel_upload_) return Result<std::string>::fail(Errc::Busy, "upload cancelled", "upload");
     return Result<std::string>::fail(last);
 }
 
@@ -331,7 +339,8 @@ Result<JValue> OtaCore::install(const std::string& package_id, bool unattended)
     const OtaConfig cfg = config();
     if (!cfg.enabled) return Result<JValue>::fail(Errc::NotSupported, "updates are disabled in the configuration", "install");
     if (uploading_) return Result<JValue>::fail(Errc::Busy, "an upload is in progress", "install");
-    if (unattended && !in_maintenance_window(cfg.windows, ts_.wall_ns() / 1'000'000'000ll)) return Result<JValue>::fail(Errc::Busy, "outside maintenance window", "install");
+    const std::string hold = unattended ? hold_reason() : "";
+    if (!hold.empty()) return Result<JValue>::fail(Errc::Busy, hold, "install");
     auto found = agent_.inspect(package_id);
     if (!found.ok()) return Result<JValue>::fail(found.error);
     if (compare_versions(found->version, cfg.min_version) < 0) return Result<JValue>::fail(Errc::VersionMismatch, "version " + found->version + " is below the minimum version " + cfg.min_version, "install");
@@ -511,7 +520,9 @@ CommandTable build_ota_table(OtaCore* core)
            }});
     t.add({"window-check", "may an unattended install start now?", {}, [core](const std::string&) {
                JValue o = JValue::object();
-               o.set("allowed", JValue(in_maintenance_window(core->config().windows, core->clock().wall_ns() / 1'000'000'000ll)));
+               const std::string hold = core->hold_reason();
+               o.set("allowed", JValue(hold.empty()));
+               o.set("reason", JValue(hold));
                return CommandResult::good(o);
            }});
     return t;

@@ -1,0 +1,76 @@
+// ============================================================================
+//  Arches Instrumentation
+//
+//  Copyright (C) 2026 SOCCENTRIC
+//  Author: Sandesh Ghimire (sandesh@soccentric)
+//
+//  Licensed under AGPL-3.0-only; see the LICENSE file in the repository root.
+//
+//  NO WARRANTY:
+//  This software is provided "AS IS", without warranty of any kind, either
+//  express or implied, including but not limited to the warranties of
+//  merchantability, fitness for a particular purpose, and non-infringement.
+//  In no event shall SOCCENTRIC be liable for any claim, damages, or other
+//  liability arising from the use of this software.
+// ============================================================================
+/**
+ * @file daemons/istate/include/instr/istate/device_ops.h
+ * @brief what HQ may have done to this device: update, backup, restore, factory reset (REQ §7.9, §7.10, §6.1)
+ * @author Sandesh Ghimire (sandesh@soccentric)
+ * @date 2026
+ * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
+ */
+
+#pragma once
+#include "instr/istate/update_flow.h"
+
+namespace instr
+{
+/// @brief istate: /pst owner, spoke orchestrator and HQ northbound bridge (R4, §7.1).
+namespace istate
+{
+
+class IstateCore;
+
+/// @brief The functions behind HQ's device commands. Callable from any thread.
+class DeviceOps
+{
+  public:
+    /// @brief Bind the operations.
+    /// @param core Hub core; must outlive this.
+    explicit DeviceOps(IstateCore& core);
+
+    /// @brief Continue an update an earlier run left. Called at the end of boot.
+    void start();
+    /// @brief Announce stop() without waiting.
+    void begin_stop();
+    /// @brief Stop; an update stays on record.
+    void stop();
+
+    /// @brief Would an update be accepted now? Ask before downloading it.
+    /// @param req The update.
+    /// @return ok(), Busy during another install or an unconfirmed trial, Unavailable without the OTA agent.
+    Error can_update(const UpdateRequest& req);
+    /// @brief Install an OS update: check, stage, install, reboot, follow the trial.
+    ///
+    /// Returns once the update is accepted. Everything after that is reported to
+    /// the sink, across the reboot, until Confirmed, Failed or RolledBack.
+    /// @param req The update; req.path names the downloaded file, which is deleted when done with.
+    /// @param source The package instead of a file.
+    /// @return ok(), or why it was refused; a refusal is not reported to the sink.
+    Error apply_update(const UpdateRequest& req, std::shared_ptr<PackageSource> source = nullptr);
+    /// @brief Receive update reports. An end result that was never stored is sent again at once.
+    /// @param sink Returns true once the report is stored for delivery.
+    void set_update_sink(UpdateFlow::Sink sink);
+    /// @brief The current or last update; its command_id tells a repeated command from a new one.
+    UpdateReport last_update() const;
+    /// @brief True from acceptance until the update has ended.
+    bool updating() const;
+
+  private:
+    IstateCore& core_;    ///< Hub core.
+    UpdateFlow flow_;     ///< The update in progress.
+};
+
+} // namespace istate
+} // namespace instr

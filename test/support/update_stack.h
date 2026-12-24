@@ -47,12 +47,15 @@ struct UpdateStack
 {
     TempDir dir;
     std::string agent_target;
-    instr::SimulatedFileSystem fs;
+    instr::NativeFileSystem fs;
     instr::platform::SimulatedPlatform plat;
     instr::ManualTimeSource ts;
     instr::MemorySink sink;
     instr::Logger log{sink, ts};
     std::string ota_yaml = "enabled: true\n";
+    std::mutex mu;                                          ///< Guards reports.
+    std::vector<instr::istate::UpdateReport> reports;       ///< What HQ was told, one per phase.
+    std::atomic<bool> store_reports{true};                  ///< False: HQ's queue takes nothing.
 
     std::unique_ptr<instr::istate::IstateCore> core;
     std::vector<std::unique_ptr<grpc::Service>> services;
@@ -65,7 +68,7 @@ struct UpdateStack
 
     explicit UpdateStack(std::string target) : agent_target(std::move(target))
     {
-        fs.mkdirs("/pst");
+        fs.mkdirs(pst());
         ::mkdir((dir.path + "/run").c_str(), 0700);
         start();
     }
@@ -73,10 +76,15 @@ struct UpdateStack
     {
         halt();
     }
+    std::string pst() const
+    {
+        return dir.path + "/pst";
+    }
     void start()
     {
         instr::istate::IstateOptions o;
-        o.pst_root = "/pst";
+        o.pst_root = pst();
+        o.update_timing = {20, 20, 20, 60000, 5000};
         o.run_dir = dir.path + "/run";
         o.build_version = "test";
         o.liveness_hang_timeout_s = 60;
@@ -85,13 +93,19 @@ struct UpdateStack
         core->set_default_provider([defaults] { return defaults; });
         server = instr::istate::build_hub_server(*core, o.run_dir, &services);
         core->boot(defaults);
+        core->ops().set_update_sink([this](const instr::istate::UpdateReport& u) {
+            std::lock_guard<std::mutex> lk(mu);
+            if (reports.empty() || reports.back().phase != u.phase) reports.push_back(u);
+            else reports.back() = u;
+            return store_reports.load();
+        });
         start_spoke();
         api = instr::istate::ConfigurationApi::NewStub(grpc::CreateCustomChannel("unix:" + o.run_dir + "/configuration.sock", grpc::InsecureChannelCredentials(), own_channel()));
     }
     void start_spoke()
     {
         agent = std::make_unique<instr::ota::AgentClient>(agent_target);
-        ota = std::make_unique<instr::ota::OtaCore>(fs, *agent, ts, log, "/pst/state/ota");
+        ota = std::make_unique<instr::ota::OtaCore>(fs, *agent, ts, log, pst() + "/state/ota");
         table = instr::ota::build_ota_table(ota.get());
         spoke = std::make_unique<instr::ota::OtaSpoke>(ota.get(), &log, &table, "unix:" + dir.path + "/run/ota.sock", "test");
         spoke->start();
@@ -104,8 +118,40 @@ struct UpdateStack
         ota.reset();
         agent.reset();
     }
+    /// @brief The phases reported, as digits: "12345" is an update that went well.
+    std::string phases()
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        std::string out;
+        for (const auto& u : reports) out += char('0' + int(u.phase));
+        return out;
+    }
+    std::string last_detail()
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        return reports.empty() ? "" : reports.back().detail;
+    }
+    /// @brief Order an update the way HQ's client does: a downloaded file.
+    instr::Error order(const std::string& data, const std::string& version, const std::string& command = "c1")
+    {
+        instr::istate::UpdateRequest q;
+        q.command_id = command;
+        q.rollout_id = "r1";
+        q.artifact_id = "a1";
+        q.version = version;
+        q.sha256 = instr::crypto::sha256(data).hex();
+        q.size_bytes = data.size();
+        q.path = download();
+        (void)fs.write(q.path, data);
+        return core->ops().apply_update(q);
+    }
+    std::string download() const
+    {
+        return dir.path + "/download.swu";
+    }
     void halt()
     {
+        if (core) core->shutdown();
         if (server) server->Shutdown(std::chrono::system_clock::now() + std::chrono::milliseconds(200));
         stop_spoke();
         if (server) server->Wait();

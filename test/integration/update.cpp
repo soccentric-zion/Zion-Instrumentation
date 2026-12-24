@@ -146,6 +146,133 @@ TEST_F(Update, FetchPackageNeedsAnOffer)
     EXPECT_EQ(rd->Finish().error_code(), grpc::StatusCode::NOT_FOUND);
 }
 
+/// @brief HQ's update from the file to the confirmed slot, across the reboot.
+TEST_F(Update, OrderedByHqUntilConfirmed)
+{
+    const std::string swu = fake_package("2.0.0", 700000);
+    ASSERT_TRUE(s.order(swu, "2.0.0").ok());
+    EXPECT_EQ(s.order(swu, "2.0.0", "c2").code, Errc::Busy);
+    ASSERT_TRUE(wait_until([&] { return device.reboots == 1; })) << s.phases() << s.last_detail();
+    EXPECT_FALSE(s.fs.exists(s.download()));
+    device.boot("B", agent_pb::SLOT_HEALTH_TRIAL, "2.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases();
+    EXPECT_EQ(s.order(fake_package("3.0.0", 5000), "3.0.0", "c3").code, Errc::Busy); // unconfirmed trial
+    {
+        std::lock_guard<std::mutex> lk(device.mu);
+        device.health = agent_pb::SLOT_HEALTH_CONFIRMED; // the agent's health gate
+    }
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "12345"; })) << s.phases();
+    EXPECT_EQ(s.reports.back().command_id, "c1");
+    EXPECT_EQ(s.reports.back().running_version, "2.0.0");
+    EXPECT_FALSE(s.core->ops().updating());
+    // Ordered again: already done, nothing is installed twice.
+    ASSERT_TRUE(s.order(swu, "2.0.0", "c4").ok());
+    EXPECT_EQ(s.reports.back().command_id, "c4");
+    EXPECT_EQ(s.reports.back().phase, istate::UpdatePhase::Confirmed);
+    EXPECT_EQ(device.reboots, 1);
+}
+
+/// @brief The new slot does not hold: the old one comes back and HQ is told.
+TEST_F(Update, RolledBackIsReported)
+{
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return device.reboots == 1; }));
+    device.boot("B", agent_pb::SLOT_HEALTH_TRIAL, "2.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; }));
+    device.boot("A", agent_pb::SLOT_HEALTH_CONFIRMED, "1.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "12347"; })) << s.phases();
+    EXPECT_EQ(s.reports.back().running_version, "1.0.0");
+}
+
+/// @brief Never came up in the new slot at all.
+TEST_F(Update, RolledBackBeforeTheTrialWasSeen)
+{
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return device.reboots == 1; }));
+    device.boot("A", agent_pb::SLOT_HEALTH_CONFIRMED, "1.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1237"; })) << s.phases();
+}
+
+/// @brief Bad orders are refused; bad packages fail, leave nothing behind and free the way.
+TEST_F(Update, BadOrdersFail)
+{
+    istate::UpdateRequest q;
+    q.path = "/nonexistent";
+    q.size_bytes = 5;
+    EXPECT_EQ(s.core->ops().apply_update(q).code, Errc::InvalidArgument); // no sha256
+    EXPECT_EQ(s.phases(), "");
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000, "UNSIGNED"), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "16"; })) << s.phases();
+    EXPECT_NE(s.last_detail().find("signature"), std::string::npos);
+    ASSERT_TRUE(wait_until([&] { return !s.core->ops().updating(); }));
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000), "2.0.1").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1616"; })) << s.phases();
+    EXPECT_NE(s.last_detail().find("holds version 2.0.0"), std::string::npos);
+    EXPECT_TRUE(device.uploads.empty());
+    EXPECT_FALSE(s.fs.exists(s.download()));
+    device.fail_install = "write error";
+    ASSERT_TRUE(wait_until([&] { return !s.core->ops().updating(); }));
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1616126"; })) << s.phases();
+    EXPECT_EQ(s.last_detail(), "write error");
+}
+
+/// @brief istate restarts while the file goes to the agent: it carries on by itself.
+TEST_F(Update, RestartDuringTransferContinues)
+{
+    device.break_after = 100000;
+    device.stopping = false;
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 60000000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] {
+        std::lock_guard<std::mutex> lk(device.mu);
+        return !device.offsets.empty();
+    }));
+    s.halt(); // same boot
+    EXPECT_EQ(s.phases(), "1");
+    s.start();
+    ASSERT_TRUE(wait_until([&] { return device.reboots == 1; }, 30000)) << s.phases() << s.last_detail();
+    EXPECT_EQ(s.phases(), "123");
+}
+
+/// @brief The end result reaches HQ even when nobody could store it at first.
+TEST_F(Update, EndResultIsRepeatedUntilStored)
+{
+    s.store_reports = false;
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000, "OTHERHW"), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "16"; }));
+    s.halt();
+    s.reports.clear();
+    s.store_reports = true;
+    s.start();
+    EXPECT_EQ(s.phases(), "6");
+    s.halt();
+    s.reports.clear();
+    s.start();
+    EXPECT_EQ(s.phases(), "");
+}
+
+/// @brief Outside the maintenance window the staged package waits, also across a restart.
+TEST_F(Update, WaitsForTheMaintenanceWindow)
+{
+    s.halt();
+    s.fs.remove(s.pst() + "/system", true);
+    s.fs.remove(s.pst() + "/state", true);
+    s.ota_yaml = "enabled: true\nmaintenance_windows:\n  - {day: '*', start: '02:00', end: '04:00'}\n"; // it is 22:13
+    s.start();
+    ASSERT_TRUE(s.order(fake_package("2.0.0", 5000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.last_detail().find("maintenance window") != std::string::npos; })) << s.last_detail();
+    s.halt();
+    s.start();
+    ASSERT_TRUE(wait_until([&] { return s.last_detail().find("maintenance window") != std::string::npos; }));
+    EXPECT_EQ(s.phases(), "1");
+    s.ts.wall += 4ll * 3600 * 1'000'000'000;
+    ASSERT_TRUE(wait_until([&] { return device.reboots == 1; })) << s.phases() << s.last_detail();
+}
+
 /// @brief The same against the real zion-ota-agent.
 TEST(RealAgentUpdate, UploadResumeInstall)
 {
@@ -171,4 +298,21 @@ TEST(RealAgentUpdate, UploadResumeInstall)
     st = s.status();
     EXPECT_EQ(st.slots(1).health(), "pending-boot");
     EXPECT_TRUE(st.slots(1).next_boot());
+}
+
+/// @brief HQ's update against the real agent, with the reboot played by the fake device.
+TEST(RealAgentUpdate, OrderedByHq)
+{
+    if (!RealAgent::binary()) GTEST_SKIP() << "ZION_OTA_AGENT does not name a zion-ota-agent binary";
+    RealAgent device;
+    UpdateStack s(device.target());
+    ASSERT_TRUE(s.order(device.package("2.0.0", 3000000), "2.0.0").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "123"; })) << s.phases() << s.last_detail();
+    device.reboot_into("b", "trial", "2.0.0");
+    s.power_cycle();
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "1234"; })) << s.phases() << s.last_detail();
+    EXPECT_EQ(s.order(device.package("3.0.0", 5000), "3.0.0", "c2").code, Errc::Busy);
+    ASSERT_TRUE(s.action("confirm").ok());
+    ASSERT_TRUE(wait_until([&] { return s.phases() == "12345"; })) << s.phases() << s.last_detail();
+    EXPECT_EQ(s.reports.back().running_version, "2.0.0");
 }

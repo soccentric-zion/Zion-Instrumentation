@@ -37,6 +37,7 @@
 
 #include "instr/transport/transport.h"
 #include "instr/istate/provisioning.h"
+#include "instr/istate/device_ops.h"
 #include "instr/istate/pst.h"
 #include "instr/istate/update_service.h"
 #include "instr/platform/platform.h"
@@ -55,6 +56,7 @@ struct IstateOptions
     std::string build_version;    ///< Build version.
     double liveness_hang_timeout_s = 30;       ///< Liveness hang threshold.
     uint64_t spool_max_bytes = 64ull * 1024 * 1024;   ///< Northbound spool budget.
+    UpdateFlow::Timing update_timing;             ///< How often a running update is looked at.
     double budget_spool = 64ull * 1024 * 1024;    ///< Spool consumer budget.
     double budget_logs = 128ull * 1024 * 1024;    ///< Logs consumer budget.
     double budget_ota = 512ull * 1024 * 1024;     ///< OTA staging budget.
@@ -366,6 +368,19 @@ class IstateCore
         return updates_;
     }
 
+    /// @brief What HQ may have done to this device.
+    /// @return The device operations.
+    DeviceOps& ops()
+    {
+        return ops_;
+    }
+    /// @brief Storage backend.
+    /// @return The storage backend.
+    IFileSystem& filesystem()
+    {
+        return fs_;
+    }
+
     /// @brief System reset (§6.1, §3.3 Configuration API).
     /// @param actor Who requested the reset (audit).
     /// @return True when performed, or an error.
@@ -435,7 +450,9 @@ class IstateCore
     bool observed_clean_shutdown_ = false;   ///< Result of the marker check at boot.
     RelayFn relay_to_spoke_;           ///< Hub-message relay into spoke sessions.
     std::function<std::map<std::string, std::string>()> default_provider_;   ///< Image defaults provider.
+    std::atomic<bool> closing_{false};   ///< shutdown() began: spoke calls end at once.
     UpdateService updates_{*this};     ///< OS updates.
+    DeviceOps ops_{*this};             ///< HQ's device operations; last, its thread uses the rest.
 };
 
 } // namespace istate

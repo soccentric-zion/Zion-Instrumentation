@@ -177,12 +177,16 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     audit_.append("istate", "boot", "boot", "{\"version\":\"" INSTR_VERSION "\"}", ts_);
     audit_.persist();
     timeline_.append("boot", "istate", "{\"version\":\"" INSTR_VERSION "\"}", ts_);
+    ops_.start();
     return true;
 }
 
 /// @brief Stop spokes, persist, write the clean-shutdown marker.
 void IstateCore::shutdown()
 {
+    ops_.begin_stop();
+    closing_ = true;
+    ops_.stop();
     write_clean_shutdown_marker();
     orchestrator_.stop_all();
 }
@@ -407,7 +411,7 @@ Result<JValue> IstateCore::call_spoke(const std::string& daemon, const std::stri
     while (fut.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
     {
         const bool late = timeout_s > 0 && std::chrono::steady_clock::now() >= deadline;
-        if (!late && (!keep_going || keep_going())) continue;
+        if (!late && !closing_ && (!keep_going || keep_going())) continue;
         forget_relay(id);
         return late ? R::fail(Errc::Unavailable, "the " + daemon + " daemon did not answer in time", op) : R::fail(Errc::Unavailable, "aborted", op);
     }
