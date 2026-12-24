@@ -3,6 +3,7 @@ set(DAEMON_SRC
   src/config_service.cpp
   src/core.cpp
   src/hq_commands.cpp
+  src/hq_spool.cpp
   src/http_transfer.cpp
   src/hub_server.cpp
   src/hubs.cpp
