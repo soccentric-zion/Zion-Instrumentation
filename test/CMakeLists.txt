@@ -208,3 +208,8 @@ add_custom_command(
 add_custom_target(protos_golden DEPENDS "${PROTO_DESC}")
 target_compile_definitions(contract_protos PRIVATE PROTO_DESC_FILE="${PROTO_DESC}"
                           GOLDEN_FILE="${CMAKE_SOURCE_DIR}/test/contract/protos.golden.sha256")
+
+# ---- used by test/hq/run.sh (make test-hq) ----
+add_executable(fake_ota_agent hq/fake_ota_agent.cpp)
+target_link_libraries(fake_ota_agent PRIVATE instr_ota_lib)
+target_include_directories(fake_ota_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

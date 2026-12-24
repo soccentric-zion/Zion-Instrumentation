@@ -26,12 +26,13 @@ IMAGE_DEP :=
 endif
 
 .DEFAULT_GOAL := build
-.PHONY: setup docker-image docker-install help build test test-network test-device check-format format tidy clean
+.PHONY: setup docker-image docker-install help build test test-hq test-network test-device check-format format tidy clean
 
 help:
 	@echo 'Zion Instrumentation — make targets (host-native, PRESET=$(PRESET)):'
 	@echo '  make build         default: host-native build -> $(BUILD_DIR)/'
 	@echo '  make test          run the test suite (ctest) natively'
+	@echo '  make test-hq       run against the real Zion-HQ gateway (ZION_HQ=its checkout)'
 	@echo '  make test-network  apply settings to a real systemd-networkd and nftables in a container'
 	@echo '  make check-format  clang-format gate natively'
 	@echo '  make format        apply .clang-format natively'
@@ -51,6 +52,9 @@ test: build
 
 test-device: build
 	test/device/run.sh
+
+test-hq: build
+	test/hq/run.sh
 
 test-network: build
 	test/network/run.sh
