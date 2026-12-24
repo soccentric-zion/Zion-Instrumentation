@@ -463,6 +463,27 @@ TEST(AtomicFile, BothCopiesCorruptReportsLoudly)
     EXPECT_EQ(r.error.code, Errc::Corrupt);
 }
 
+/// @brief Several power cuts in a row, each at any step, still leave one of the versions.
+TEST(AtomicFile, RepeatedPowerLossKeepsAReadableCopy)
+{
+    const std::string path = "/pst/system/x/config.yaml";
+    for (int cuts = 0; cuts < 7 * 7 * 7; ++cuts)
+    {
+        SimulatedFileSystem fs;
+        ASSERT_TRUE(AtomicFile::write_protected(fs, path, "v0").ok());
+        int n = cuts;
+        for (int i = 1; i <= 3; ++i, n /= 7)
+        {
+            fs.reset_injections();
+            fs.fail_writes_after(fs.write_count() + n % 7);
+            (void)AtomicFile::write_protected(fs, path, "v" + std::to_string(i));
+            fs.reset_injections();
+            auto r = AtomicFile::read_protected(fs, path);
+            ASSERT_TRUE(r.ok()) << "unreadable after write " << i << " of sequence " << cuts;
+        }
+    }
+}
+
 /// @brief A write cut short at any step leaves the old contents or the new, never neither.
 TEST(AtomicFile, PowerLossAtAnyStepKeepsAReadableCopy)
 {

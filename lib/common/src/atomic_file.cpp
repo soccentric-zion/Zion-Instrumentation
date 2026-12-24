@@ -58,6 +58,36 @@ Error AtomicFile::write(IFileSystem& fs, const std::string& path, const std::str
     return Error::none();
 }
 
+namespace
+{
+
+/// @brief Does a copy match its own checksum?
+/// @param fs Filesystem to read through.
+/// @param copy Path of the copy.
+/// @param data Receives the contents.
+/// @return True when it does.
+bool intact(IFileSystem& fs, const std::string& copy, std::string* data)
+{
+    auto d = fs.read(copy);
+    auto sum = fs.read(copy + ".checksum");
+    if (!d.ok() || !sum.ok() || crypto::sha256(*d).hex() != *sum) return false;
+    *data = *d;
+    return true;
+}
+
+/// @brief Write one copy, contents then checksum.
+/// @param fs Filesystem to write through.
+/// @param copy Path of the copy.
+/// @param data Complete contents.
+/// @return ok(), or the underlying I/O error.
+Error write_copy(IFileSystem& fs, const std::string& copy, const std::string& data)
+{
+    Error e = AtomicFile::write(fs, copy, data);
+    return e.ok() ? AtomicFile::write(fs, copy + ".checksum", crypto::sha256(data).hex()) : e;
+}
+
+} // namespace
+
 /// @brief Atomic write with .checksum and .bak redundant copy.
 /// @param fs Filesystem to write through.
 /// @param path Final destination path.
@@ -65,15 +95,19 @@ Error AtomicFile::write(IFileSystem& fs, const std::string& path, const std::str
 /// @return ok() on success, or the underlying I/O error.
 Error AtomicFile::write_protected(IFileSystem& fs, const std::string& path, const std::string& data)
 {
-    // One copy at a time, contents then checksum: whatever the interruption
-    // point, the copy not being written still matches its own checksum, so a
-    // power cut yields the old contents or the new ones (REQ §4/§6).
-    const std::string sum = crypto::sha256(data).hex();
+    // One copy at a time: whatever the interruption point, the copy not being
+    // written still matches its own checksum, so a power cut yields the old
+    // contents or the new ones (REQ §4/§6). That needs an intact backup, which
+    // an earlier interrupted write may have spoiled.
+    std::string old, spare;
+    if (intact(fs, path, &old) && !intact(fs, backup_path(path), &spare))
+    {
+        Error e = write_copy(fs, backup_path(path), old);
+        if (!e.ok()) return e;
+    }
     for (const std::string& copy : {path, backup_path(path)})
     {
-        Error e = write(fs, copy, data);
-        if (!e.ok()) return e;
-        e = write(fs, copy + ".checksum", sum);
+        Error e = write_copy(fs, copy, data);
         if (!e.ok()) return e;
     }
     return Error::none();

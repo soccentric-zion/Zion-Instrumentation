@@ -232,6 +232,12 @@ class SimulatedFileSystem : public IFileSystem
     {
         fail_writes_after_ = n;
     }
+    /// @brief Writes performed so far, to place fail_writes_after().
+    /// @return The number.
+    int write_count() const
+    {
+        return write_count_;
+    }
     /// @brief Corrupt data returned by reads of @p path from the n-th read onwards (simulates bit rot / torn sector).
     /// @param path Path whose reads are corrupted.
     /// @param from_read Read number to corrupt from (1-based).
