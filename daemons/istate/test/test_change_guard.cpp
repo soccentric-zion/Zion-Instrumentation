@@ -157,6 +157,30 @@ TEST(ChangeGuard, UnconfirmedChangeIsUndone)
     EXPECT_EQ(d.core->confirm_change(r.change_id, "op").code, Errc::NotFound);
 }
 
+/// @brief The user can undo a change at once, before or after it was applied.
+TEST(ChangeGuard, RevertChangeUndoesAtOnce)
+{
+    for (bool applied : {false, true})
+    {
+        Device d;
+        auto r = d.set(kStatic);
+        EXPECT_NE(d.last_event().find("pending"), std::string::npos);
+        if (applied)
+        {
+            d.pass(1);
+            d.ack();
+        }
+        EXPECT_EQ(d.core->revert_change("0000", "op").code, Errc::NotFound);
+        ASSERT_TRUE(d.core->revert_change(r.change_id, "op").ok());
+        EXPECT_FALSE(d.is_static());
+        ASSERT_FALSE(d.sent.empty());
+        EXPECT_EQ(d.sent.back().find("10.0.0.5"), std::string::npos);
+        EXPECT_NE(d.last_event().find("undone by op"), std::string::npos);
+        EXPECT_EQ(d.core->revert_change(r.change_id, "op").code, Errc::NotFound);
+        EXPECT_EQ(d.core->confirm_change(r.change_id, "op").code, Errc::NotFound);
+    }
+}
+
 /// @brief Power is lost during the window, whether or not the change had reached networkd.
 TEST(ChangeGuard, PowerCutDuringTheWindowUndoesTheChange)
 {

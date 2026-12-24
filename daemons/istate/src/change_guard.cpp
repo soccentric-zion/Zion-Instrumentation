@@ -162,6 +162,16 @@ Error ConfigService::confirm_change(const std::string& change_id)
     return forget();
 }
 
+/// @copydoc revert_change
+Result<ConfigService::ChangeEvent> ConfigService::revert_change(const std::string& change_id, const std::string& reason)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    if (change_id.empty() || change_id != pending_.id) return Result<ChangeEvent>::fail(Errc::NotFound, "this change does not wait any more; it was undone, replaced or confirmed", "revert");
+    ChangeEvent ev = undo(reason);
+    if (ev.change_id.empty()) return Result<ChangeEvent>::fail(Errc::Io, "the previous settings could not be stored", "revert");
+    return Result<ChangeEvent>::good(ev);
+}
+
 /// @copydoc pending_change
 std::string ConfigService::pending_change() const
 {

@@ -218,6 +218,8 @@ service ConfigurationApi {
   rpc RelayCommand(RelayRequest) returns (common.Ack);
   rpc Budgets(BudgetsRequest) returns (BudgetsReply);
   rpc ConfirmChange(ConfirmChangeRequest) returns (common.Ack);
+  // Undo a waiting change at once instead of at its deadline.
+  rpc RevertChange(ConfirmChangeRequest) returns (common.Ack);
   rpc PairHq(PairHqRequest) returns (PairHqReply);
   rpc UnpairHq(UnpairHqRequest) returns (common.Ack);
   rpc GetHqLink(HqLinkRequest) returns (HqLinkStatus);

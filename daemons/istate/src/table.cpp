@@ -86,6 +86,12 @@ CommandTable build_istate_table(IstateCore* core)
                Error e = core->confirm_change((*a).get_string("change_id"), "istate-ctrl");
                return e.ok() ? CommandResult::good("{\"confirmed\":true}") : CommandResult::from_error(e);
            }});
+    t.add({"config-revert", "undo a waiting network change now", {{"change_id", true, "id returned by config-set"}}, [core](const std::string& args) {
+               auto a = args_object(args);
+               if (!a.ok()) return CommandResult::from_error(a.error);
+               Error e = core->revert_change((*a).get_string("change_id"), "istate-ctrl");
+               return e.ok() ? CommandResult::good("{\"reverted\":true}") : CommandResult::from_error(e);
+           }});
     t.add({"timeline", "ordered event timeline", {{"since_seq", false, "sequence"}}, [core](const std::string& args) {
                auto a = args_object(args);
                uint64_t since = a.ok() ? uint64_t((*a).get_number("since_seq", 0)) : 0;

@@ -655,7 +655,8 @@ bool IstateCore::deliver_config(const std::string& daemon)
 /// @copydoc config_changed
 void IstateCore::config_changed(const std::string& daemon)
 {
-    if (daemon == "networkd" && !config_service_.pending_change().empty()) return; // see tick_changes()
+    const std::string waiting = daemon == "networkd" ? config_service_.pending_change() : "";
+    if (!waiting.empty()) return change_event({waiting, "pending", "waits for a confirmation"}); // sent by tick_changes()
     (void)deliver_config(daemon);
 }
 
@@ -669,6 +670,19 @@ Error IstateCore::confirm_change(const std::string& change_id, const std::string
     audit_.append(actor, "configuration-ui", "config_confirm", detail.dump(), ts_);
     audit_.persist();
     change_event({change_id, "confirmed", "confirmed by " + actor});
+    return Error::none();
+}
+
+/// @copydoc revert_change
+Error IstateCore::revert_change(const std::string& change_id, const std::string& actor)
+{
+    auto ev = config_service_.revert_change(change_id, "undone by " + actor);
+    if (!ev.ok()) return ev.error;
+    JValue detail = JValue::object();
+    detail.set("change_id", JValue(change_id));
+    audit_.append(actor, "configuration-ui", "config_revert", detail.dump(), ts_);
+    audit_.persist();
+    change_event(*ev);
     return Error::none();
 }
 

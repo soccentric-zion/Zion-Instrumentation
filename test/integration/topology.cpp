@@ -499,3 +499,39 @@ TEST(Topology, ASpokeQueueIsBounded)
     EXPECT_GT(ch.queued_bytes(), 3u * 1024 * 1024);
     EXPECT_GT(ch.dropped(), 15000u);
 }
+
+/// @brief A network change over the Configuration API: refused with a path, then set, undone, set and confirmed only once applied.
+TEST(Topology, NetworkChangeIsConfirmedOrUndoneOverTheApi)
+{
+    Topology t;
+    auto stub = istate::ConfigurationApi::NewStub(grpc::CreateChannel(t.target("configuration"), grpc::InsecureChannelCredentials()));
+    auto set = [&](const std::string& yaml) {
+        grpc::ClientContext c;
+        istate::SetConfigRequest q;
+        q.set_daemon("networkd");
+        q.set_yaml(yaml);
+        q.set_origin(common::ORIGIN_LOCAL);
+        q.set_actor("admin");
+        istate::SetConfigReply r;
+        EXPECT_TRUE(stub->SetConfig(&c, q, &r).ok());
+        return r;
+    };
+    auto finish = [&](bool keep, const std::string& id) {
+        grpc::ClientContext c;
+        istate::ConfirmChangeRequest q;
+        q.set_change_id(id);
+        q.set_actor("admin");
+        common::Ack a;
+        EXPECT_TRUE((keep ? stub->ConfirmChange(&c, q, &a) : stub->RevertChange(&c, q, &a)).ok());
+        return a;
+    };
+    EXPECT_NE(set("dns: {servers: [nonsense]}\n").error().find("[/dns/servers/0]"), std::string::npos);
+    auto r = set("dns: {servers: [10.0.0.1]}\ninterfaces: [{name: end0, type: ethernet}]\n");
+    ASSERT_TRUE(r.ok()) << r.error();
+    ASSERT_FALSE(r.change_id().empty());
+    EXPECT_EQ(r.confirm_within_s(), 60u);
+    EXPECT_EQ(finish(true, r.change_id()).code(), "unavailable") << "networkd is not even connected";
+    EXPECT_TRUE(finish(false, r.change_id()).ok());
+    EXPECT_EQ(finish(false, r.change_id()).code(), "not-found");
+    EXPECT_EQ(t.core->config_service().get("networkd")->to_yaml().find("10.0.0.1"), std::string::npos);
+}

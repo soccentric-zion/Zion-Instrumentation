@@ -344,6 +344,11 @@ class IstateCore
     /// @param actor Who confirms (audit).
     /// @return ok(), or why it cannot be confirmed.
     Error confirm_change(const std::string& change_id, const std::string& actor);
+    /// @brief Undo a change that waits for its confirmation, now.
+    /// @param change_id Id from SetConfig.
+    /// @param actor Who undoes it (audit).
+    /// @return ok(), or why it cannot be undone.
+    Error revert_change(const std::string& change_id, const std::string& actor);
     /// @brief Periodic work: send a waiting change, or undo it when its time is over.
     void tick_changes();
     /// @brief Push the current config to every spoke with an open session.

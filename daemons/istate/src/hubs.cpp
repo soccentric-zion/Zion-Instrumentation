@@ -1040,19 +1040,32 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
         return grpc::Status::OK;
     }
 
+    /// @brief Fill an Ack from an error.
+    static void to_ack(const Error& e, common::Ack* reply)
+    {
+        reply->set_ok(e.ok());
+        if (e.ok()) return;
+        reply->set_code(errc_name(e.code));
+        reply->set_message(e.message);
+    }
+
     /// @brief Configuration API: keep a change that would undo itself.
     /// @param req Change id from SetConfig, and who confirms.
     /// @param reply Ack; not ok when the change no longer waits or is not applied yet.
     /// @return gRPC status.
     grpc::Status ConfirmChange(grpc::ServerContext*, const istate::ConfirmChangeRequest* req, common::Ack* reply) override
     {
-        const Error e = core_.confirm_change(req->change_id(), req->actor());
-        reply->set_ok(e.ok());
-        if (!e.ok())
-        {
-            reply->set_code(errc_name(e.code));
-            reply->set_message(e.message);
-        }
+        to_ack(core_.confirm_change(req->change_id(), req->actor()), reply);
+        return grpc::Status::OK;
+    }
+
+    /// @brief Configuration API: undo a waiting change now.
+    /// @param req Change id from SetConfig, and who undoes it.
+    /// @param reply Ack; not ok when the change no longer waits.
+    /// @return gRPC status.
+    grpc::Status RevertChange(grpc::ServerContext*, const istate::ConfirmChangeRequest* req, common::Ack* reply) override
+    {
+        to_ack(core_.revert_change(req->change_id(), req->actor()), reply);
         return grpc::Status::OK;
     }
 

@@ -74,6 +74,7 @@ Messages: `SystemInfoRequest`, `SystemInfo`, `GetConfigRequest`, `ConfigSnapshot
 | `RelayCommand` | `RelayRequest` | `common.Ack` | unary |
 | `Budgets` | `BudgetsRequest` | `BudgetsReply` | unary |
 | `ConfirmChange` | `ConfirmChangeRequest` | `common.Ack` | unary |
+| `RevertChange` | `ConfirmChangeRequest` | `common.Ack` | unary |
 | `PairHq` | `PairHqRequest` | `PairHqReply` | unary |
 | `UnpairHq` | `UnpairHqRequest` | `common.Ack` | unary |
 | `GetHqLink` | `HqLinkRequest` | `HqLinkStatus` | unary |

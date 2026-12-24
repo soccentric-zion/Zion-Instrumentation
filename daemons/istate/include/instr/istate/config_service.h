@@ -166,6 +166,13 @@ class ConfigService
     /// time. The previous document is written to /pst before the new one, so a
     /// power cut in between is undone on the next start.
     /// @{
+    /// @brief What became of a pending change.
+    struct ChangeEvent
+    {
+        std::string change_id;              ///< The change; empty when nothing happened.
+        std::string state;                  ///< "pending", "confirmed" or "reverted".
+        std::string reason;                 ///< Why.
+    };
     /// @brief True when going from the first to the second document can cut the connection.
     using CutsConnection = std::function<bool(const JValue& before, const JValue& after)>;
     /// @brief Guard the changes of one daemon, and undo a change that was pending when power was lost.
@@ -179,19 +186,17 @@ class ConfigService
     /// @param change_id Id from set().
     /// @return ok(), NotFound when it does not wait any more, Unavailable until the daemon has applied it.
     Error confirm_change(const std::string& change_id);
+    /// @brief Undo a pending change now.
+    /// @param change_id Id from set().
+    /// @param reason Why, for the event.
+    /// @return What happened, NotFound when it does not wait any more, or Io when the old settings could not be stored; then it is tried again at the deadline.
+    Result<ChangeEvent> revert_change(const std::string& change_id, const std::string& reason);
     /// @brief Id of the change that waits, or empty.
     std::string pending_change() const;
     /// @brief Note that a pending change goes to its daemon.
     /// @param change_id Change contained in the delivery.
     /// @param revision Delivery revision; 0 when it could not be sent.
     void change_delivered(const std::string& change_id, uint64_t revision);
-    /// @brief What became of a pending change.
-    struct ChangeEvent
-    {
-        std::string change_id;              ///< The change; empty when nothing happened.
-        std::string state;                  ///< "confirmed" or "reverted".
-        std::string reason;                 ///< Why.
-    };
     /// @brief Note the answer of the daemon; a refused change is undone at once.
     /// @param revision Delivery revision.
     /// @param applied False when the daemon refused it.

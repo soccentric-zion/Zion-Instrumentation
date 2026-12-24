@@ -26,6 +26,7 @@ A change to `interfaces`, `dns`, `wifi`, `wireguard` or `firewall` can cut the c
 
 1. `istate` stores the change and sends it to `networkd` about one second after the reply, so the reply still gets out.
 2. Call `ConfirmChange(change_id)` once the device has been reached again. Until `networkd` has applied the change the answer is `ok: false` with code `unavailable`: try again.
+   `RevertChange(change_id)` undoes the change at once.
 3. Without confirmation in time, or when `networkd` cannot apply the change, the previous document comes back. That also happens when `istate` or the device restarts before the confirmation, including after a power cut.
 
 An empty `change_id` means that the change is final. Host name, time zone, time servers and SSH settings are final at once, unless another change is still waiting: then they join it, and are confirmed or reverted with it. A newer change replaces the `change_id` of a waiting one; a revert goes back to the last confirmed document.
@@ -84,7 +85,7 @@ Forwarded traffic is dropped unless it belongs to `masquerade`, `port_forwards` 
 
 ## State
 
-`RelayCommand` to `networkd` with `op: "status"` returns the live interfaces, the revision and result of the last apply, WireGuard public keys and open SSH windows. It never holds a secret.
+`RelayCommand` to `networkd` with `op: "status"` returns the live interfaces, the result of the last apply, WireGuard public keys and open SSH windows. It never holds a secret.
 
 ## Generated files
 
