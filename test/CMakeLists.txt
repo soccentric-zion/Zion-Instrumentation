@@ -147,6 +147,10 @@ target_link_libraries(unit_ctrl_surface PRIVATE
   instr_ota_lib instr_backup_lib instr_ctrl)
 gtest_discover_tests(unit_ctrl_surface)
 
+# ---- load generator for test/device/run.sh ----
+add_executable(telemetry_load device/telemetry_load.cpp)
+target_link_libraries(telemetry_load PRIVATE instr_ctrl instr_common)
+
 # ---- polkit rules, run in duktape (the engine polkit uses) ----
 find_library(DUKTAPE_LIB duktape REQUIRED)
 add_executable(polkit_rules polkit/polkit_rules_test.cpp)

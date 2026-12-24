@@ -16,8 +16,8 @@ polkit.addRule(function(action, subject) {
             /^(instr-(networkd|monitord|hardware|faults|alarms|logmanager|telemetry|ota|backup)|webconfigd|zion-ota-agent|zion-apud)\.service$/.test(unit)) {
             return polkit.Result.YES;
         }
-        // Factory reset and updates end in a restart of the device.
-        if (verb === "start" && unit === "reboot.target") {
+        // Factory reset, updates and the Power call restart the device or turn it off.
+        if (verb === "start" && (unit === "reboot.target" || unit === "poweroff.target")) {
             return polkit.Result.YES;
         }
         return polkit.Result.NOT_HANDLED;

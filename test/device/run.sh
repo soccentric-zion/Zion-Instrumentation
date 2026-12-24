@@ -58,8 +58,9 @@ refuse "a spoke may not read another's state" as instr-alarms ls /pst/state/ota
 S="systemctl --no-ask-password --no-block"
 check "polkit: istate may restart a spoke" as instr-istate $S restart instr-telemetry.service
 refuse "polkit: istate may not touch dbus.service" as instr-istate $S restart dbus.service
-refuse "polkit: istate may not power off" as instr-istate $S start poweroff.target
+refuse "polkit: istate may not enter rescue mode" as instr-istate $S start rescue.target
 refuse "polkit: networkd may not reboot" as instr-networkd $S start reboot.target
+refuse "polkit: networkd may not power off" as instr-networkd $S start poweroff.target
 refuse "polkit: a spoke may not restart another" as instr-alarms $S restart instr-telemetry.service
 refuse "polkit: networkd may not restart istate" as instr-networkd $S restart instr-istate.service
 
@@ -84,8 +85,12 @@ check "factory reset keeps the identity and the directories' owners" in_c sh -c 
 for d in istate $SPOKES; do in_c systemctl start "instr-$d.service"; done
 check "all ready after a factory reset" wait_for 60 all_ready
 
-# Last: this ends the container's systemd.
+# Last: these end the container's systemd.
 if [ "$fails" = 0 ]; then
+    check "polkit: istate may power off" as instr-istate $S start poweroff.target
+    check "the device goes down" wait_for 30 sh -c "[ \"\$(docker inspect -f '{{.State.Running}}' $NAME)\" = false ]"
+    docker start "$NAME" >/dev/null
+    check "all ready after a cold start" wait_for 90 all_ready
     check "polkit: istate may reboot" as instr-istate $S start reboot.target
 fi
 

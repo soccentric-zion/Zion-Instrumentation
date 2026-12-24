@@ -2,6 +2,7 @@
 # Container entry point: install the suite the way the Yocto recipe does, then
 # hand over to systemd.
 set -eu
+[ -e /etc/instrumentation ] && exec /lib/systemd/systemd --log-target=journal # started again
 S=/src
 B=${BUILD_DIR:-/src/build-host-debug}
 BOARD=zynq-ultrascale
