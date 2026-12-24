@@ -31,69 +31,6 @@ using namespace instr;
 using namespace instr::networkd;
 using namespace instr::networkd::domain;
 
-/// @brief A plan renders every section (interfaces, firewall, routes, dns, wireless, wg, time).
-TEST(NetworkdPlan, RendersCompletePlan)
-{
-    NetworkPlan p;
-    IfaceConfig eth;
-    eth.name = "eth0";
-    eth.mode = "dhcp";
-    eth.priority = 10;
-    p.ifaces.push_back(eth);
-    FirewallRule r;
-    r.action = "deny";
-    r.proto = "tcp";
-    r.src = "any";
-    r.dst_port = 23;
-    r.comment = "telnet";
-    p.firewall.push_back(r);
-    p.ssh_enabled = false;
-    p.wg.hq_endpoint = "hq.example:51820";
-    p.wg_up = true;
-    auto j = render_plan_json(p);
-    ASSERT_TRUE(j.is_object());
-    EXPECT_TRUE(j.has("interfaces"));
-    EXPECT_TRUE(j.has("firewall"));
-    EXPECT_TRUE(j.has("wireguard"));
-    EXPECT_FALSE(j.find("ssh_enabled")->as_bool());
-    EXPECT_TRUE(j.find("wireguard")->find("up")->as_bool());
-}
-
-/// @brief The tunnel guard keeps a change when HQ stays reachable.
-TEST(NetworkdTunnelGuard, KeepsChangeWhenHqReachable)
-{
-    NetworkPlan prev, next;
-    double now = 100;
-    auto res = TunnelGuard::guarded_change(prev, next, [](const NetworkPlan&) { return Error::none(); }, [] { return true; }, 5.0, [&now] { return now; });
-    EXPECT_TRUE(res.applied);
-    EXPECT_FALSE(res.reverted);
-}
-
-/// @brief The guard reverts when HQ is unreachable past the timeout (§7.2).
-TEST(NetworkdTunnelGuard, RevertsWhenHqUnreachablePastTimeout)
-{
-    // Mandatory behaviour (§7.2): firewall change that kills the tunnel
-    // auto-reverts if HQ is not reachable within the timeout.
-    NetworkPlan prev, next;
-    double now = 100;
-    int applies = 0;
-    auto res = TunnelGuard::guarded_change(
-        prev, next,
-        [&](const NetworkPlan&) {
-            ++applies;
-            return Error::none();
-        },
-        [] { return false; }, 0.5, // never reachable
-        [&now] {
-            now += 0.1; // test clock advances per probe
-            return now;
-        });
-    EXPECT_TRUE(res.applied);
-    EXPECT_TRUE(res.reverted);
-    EXPECT_EQ(applies, 2); // next applied, then previous re-applied
-    EXPECT_NE(res.detail.find("auto-reverted"), std::string::npos);
-}
-
 /// @brief SSH windows expire automatically at their TTL.
 TEST(NetworkdRemoteAccess, OpenExpiresAutomatically)
 {
@@ -116,49 +53,61 @@ TEST(NetworkdRemoteAccess, RequiresAttributionAndBoundsTtl)
     EXPECT_FALSE(mgr.open("bob", 25 * 3600ull, 0).ok()); // ttl ≤ 24h
 }
 
-/// @brief The time policy renders chrony/ptp4l/phc2sys configuration.
-TEST(NetworkdTimeDaemons, RendersChronyAndPtp)
-{
-    TimePolicy p;
-    p.ntp_servers = {"pool.example.org"};
-    p.ptp_domain = 7;
-    p.ptp_profile = "g8275-1";
-    auto c = render_time_daemons(p);
-    EXPECT_NE(c.chrony_conf.find("server pool.example.org iburst"), std::string::npos);
-    EXPECT_NE(c.chrony_conf.find("refclock SHM 0"), std::string::npos); // gnss priority
-    EXPECT_NE(c.ptp4l_args.find("-d 7"), std::string::npos);
-    EXPECT_NE(c.ptp4l_args.find("--profile=g8275-1"), std::string::npos);
-}
-
-/// @brief Failover ranking prefers reachable interfaces by priority.
+/// @brief Failover ranking prefers reachable interfaces by metric.
 TEST(NetworkdFailover, RanksReachablePreferredInterfacesFirst)
 {
-    IfaceConfig a, b;
-    a.name = "eth0";
-    a.priority = 5;
-    b.name = "wwan0";
-    b.priority = 10;
-    std::vector<IfaceConfig> cfgs = {b, a};
+    std::vector<RankedInterface> cfgs = {{"wwan0", 10}, {"eth0", 5}};
     std::vector<Reachability> probes = {{"eth0", false, 0}, {"wwan0", true, 20}};
     auto ranked = ConnectivityRanker::rank(cfgs, probes);
     ASSERT_EQ(ranked.size(), 2u);
-    EXPECT_EQ(ranked[0], "wwan0"); // reachable beats lower-priority-but-down
+    EXPECT_EQ(ranked[0], "wwan0"); // reachable beats preferred but down
 }
 
-/// @brief A guarded apply through the platform records the revert event.
-TEST(NetworkdCore, GuardedApplyThroughPlatformRecordsRevert)
+namespace
+{
+/// @brief Build a delivery from YAML.
+ConfigDocument document(const std::string& yaml)
+{
+    auto d = ConfigDocument::parse(yaml, JValue::object(), "test");
+    EXPECT_TRUE(d.ok()) << d.error.str();
+    return *d;
+}
+const char* const kKey = "ssh: {authorized_keys: [{user: zion, keys: [\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\"]}]}\n";
+} // namespace
+
+/// @brief A delivery reaches the applier; one that breaks a rule does not and says where.
+TEST(NetworkdCore, AppliesDeliveriesAndRefusesBadOnes)
 {
     platform::SimulatedPlatform plat;
     ManualTimeSource ts;
-    NetworkdCore core(plat, ts);
-    NetworkPlan next;
-    core.set_reachability_fn([] { return false; });
-    double t = 0;
-    core.set_clock_fn([&t] {
-        t += 0.05; // test clock advances per probe
-        return t;
-    });
-    auto res = core.guarded_apply(next, 0.4);
-    EXPECT_TRUE(res.reverted);
-    EXPECT_GE(plat.applied_plans().size(), 2u);
+    RecordingApplier applier;
+    NetworkdCore core(plat, ts, &applier);
+    EXPECT_FALSE(core.apply().ok()); // nothing delivered yet, nothing invented
+    ASSERT_TRUE(core.apply_config(document("interfaces:\n  - name: end0\n    type: ethernet\n    metric: 50\n")).ok());
+    ASSERT_EQ(applier.applied().size(), 1u);
+    EXPECT_EQ(applier.applied()[0].interfaces.at(0).metric, 50u);
+    Error e = core.apply_config(document("dns: {servers: [nonsense]}"));
+    EXPECT_FALSE(e.ok());
+    EXPECT_NE(e.message.find("[/dns/servers/0]"), std::string::npos) << e.message;
+    EXPECT_EQ(applier.applied().size(), 1u);
+    EXPECT_EQ(core.current().interfaces.size(), 1u);
+}
+
+/// @brief SSH accepts connections only while a window is open, and closes by itself.
+TEST(NetworkdCore, SshWindowOpensAndExpires)
+{
+    platform::SimulatedPlatform plat;
+    ManualTimeSource ts;
+    ts.wall = 1'800'000'000ll * 1'000'000'000ll;
+    RecordingApplier applier;
+    NetworkdCore core(plat, ts, &applier);
+    ASSERT_TRUE(core.apply_config(document("hostname: a")).ok());
+    EXPECT_FALSE(core.open_ssh("alice", 60).ok()) << "no key is set, so nobody could log in";
+    ASSERT_TRUE(core.apply_config(document(kKey)).ok());
+    ASSERT_TRUE(core.open_ssh("alice", 60).ok());
+    EXPECT_TRUE(applier.ssh_open().back());
+    EXPECT_TRUE(core.sweep_remote_access().empty());
+    ts.wall = 1'800'000'061ll * 1'000'000'000ll;
+    EXPECT_EQ(core.sweep_remote_access().size(), 2u); // expired, closed
+    EXPECT_FALSE(applier.ssh_open().back());
 }

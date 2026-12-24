@@ -39,7 +39,7 @@ int main(int argc, char** argv)
     auto args = instr::parse_daemon_args(argc, argv, "networkd");
     if (args.help)
     {
-        std::printf("networkd — network/firewall/tunnel/time daemon (Arches Instrumentation)\n"
+        std::printf("networkd — network, firewall, tunnel, SSH and time server daemon (Arches Instrumentation)\n"
                     "usage: networkd [--socket PATH] [--hub PATH] [--root PATH]\n"
                     "       [--platform native|simulated] [--help]\n");
         return 0;
@@ -56,7 +56,13 @@ int main(int argc, char** argv)
     auto plat_owned = instr::platform::make_platform(args.platform, root, &platform_known);
     if (!platform_known) log.warning(args.name, "unknown --platform '" + args.platform + "', using native");
     instr::platform::IPlatform& plat = *plat_owned;
-    instr::networkd::NetworkdCore core(plat, ts);
+    // Only a real device is reconfigured: never the simulated platform, a
+    // relocated root or a build host.
+    instr::networkd::ProcessRunner runner;
+    instr::networkd::SystemApplier system(root, runner);
+    const bool mutate = !instr::use_simulated_platform(args) && instr::platform::mutation_allowed(root);
+    if (!mutate) log.info(args.name, "settings are recorded, not applied to this machine");
+    instr::networkd::NetworkdCore core(plat, ts, mutate ? &system : nullptr);
 
     instr::NativeFileSystem fs;
     auto cfg_schema = instr::load_daemon_schema(fs, root, "networkd");
@@ -85,7 +91,7 @@ int main(int argc, char** argv)
     spoke.start();
 
     // A time-boxed SSH window only actually expires if something sweeps it
-    // (§7.2, §10), and failover only re-ranks if reachability is probed.
+    // (§7.2, §10), and failover only re-ranks if link state is probed.
     instr::PeriodicWorker ssh_sweep("networkd-ssh-sweep", core.config().ssh_sweep_interval_s, [&] { core.sweep_remote_access(); });
     instr::PeriodicWorker probe("networkd-probe", core.config().connectivity_probe_interval_s, [&] { core.probe_connectivity(); });
     core.set_config_listener([&](const instr::networkd::NetworkdCore::Config& c) {

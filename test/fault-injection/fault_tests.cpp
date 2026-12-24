@@ -289,23 +289,37 @@ TEST(FaultStorage, BudgetAlarmBeforeLimitNeverWedges)
 }
 
 // §11 "firewall change kills tunnel": auto-revert within the timeout.
-/// @brief A plan change that kills the tunnel auto-reverts within the guard timeout (§7.2).
+/// @brief A change from HQ that cuts off HQ undoes itself within the window (§7.2).
 TEST(FaultNetwork, TunnelLossGuardRevertsChange)
 {
+    FaultFixture f;
     SimulatedPlatform plat;
-    ManualTimeSource ts;
-    instr::networkd::NetworkdCore netd(plat, ts);
-    double t = 0;
-    netd.set_clock_fn([&t] {
-        t += 0.05;
-        return t;
+    instr::networkd::RecordingApplier applier;
+    instr::networkd::NetworkdCore netd(plat, f.ts, &applier);
+    // istate and networkd as they are, with the socket between them left out.
+    f.core->set_relay_fn([&](const std::string& daemon, const transport::GenericHubMsg& m) {
+        if (daemon != "networkd" || !m.has_config) return true;
+        auto doc = ConfigDocument::parse(m.config.yaml(), JValue::object(), "delivery");
+        const Error e = netd.apply_config(*doc);
+        transport::GenericSpokeMsg ack;
+        ack.daemon = "networkd";
+        ack.type = "config_ack";
+        ack.payload_json = "{\"revision\":" + std::to_string(m.config.revision()) + ",\"applied\":" + (e.ok() ? "true" : "false") + "}";
+        f.core->on_spoke_msg(ack);
+        return true;
     });
-    instr::networkd::NetworkPlan next;
-    netd.set_reachability_fn([] { return false; }); // change killed the tunnel
-    auto res = netd.guarded_apply(next, 0.3);
-    EXPECT_TRUE(res.reverted);
-    EXPECT_NE(res.detail.find("auto-reverted"), std::string::npos);
-    EXPECT_GE(plat.applied_plans().size(), 2u); // next applied + previous restored
+    f.core->hq_session().on_connected();
+    ASSERT_TRUE(f.core->config_service().set("networkd", "firewall: {rules: [{action: deny, protocol: udp}]}\n", Origin::Hq, false).ok);
+    f.core->config_changed("networkd");
+    f.ts.mono += 1'000'000'000ull;
+    f.core->tick_changes();
+    ASSERT_EQ(applier.applied().size(), 1u);
+    EXPECT_EQ(applier.applied()[0].rules.size(), 1u);
+    f.core->hq_session().on_disconnected(); // the change killed the tunnel
+    f.ts.mono += 61'000'000'000ull;
+    f.core->tick_changes();
+    ASSERT_EQ(applier.applied().size(), 2u); // the change, then the previous settings
+    EXPECT_TRUE(applier.applied()[1].rules.empty());
 }
 
 // §11 "proto version mismatch": refuse, alarm, never guess.

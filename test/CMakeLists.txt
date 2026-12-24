@@ -61,6 +61,11 @@ target_link_libraries(unit_network_settings PRIVATE instr_networkd_settings)
 target_compile_definitions(unit_network_settings PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(unit_network_settings)
 
+add_executable(unit_network_applier ../daemons/networkd/test/test_applier.cpp)
+target_link_libraries(unit_network_applier PRIVATE instr_networkd_lib)
+target_compile_definitions(unit_network_applier PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(unit_network_applier)
+
 # ---- istate domain tests ----
 # istate follows the same src/ include/ test/ shape as every other daemon
 # (§2), so its tests live with it rather than in a directory of their own.

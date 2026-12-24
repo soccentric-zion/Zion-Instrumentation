@@ -307,13 +307,6 @@ class IPlatform
     /// @return Log lines, or an error.
     virtual Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) = 0;
 
-    /// @brief Render/apply a network plan (interfaces, firewall, ssh windows, wg, time).
-    ///
-    /// The simulated platform records the plan; native shells out only when
-    /// INSTR_APPLY_NETWORK=1 (never silently mutates a host).
-    /// @param plan_json Rendered network plan (interfaces, firewall, ssh windows, wg, time).
-    /// @return ok(), or the error encountered.
-    virtual Error apply_network_plan(const std::string& plan_json) = 0;
     /// @brief True when HQ is currently reachable.
     /// @return True when HQ is currently reachable.
     virtual bool hq_reachable() = 0;

@@ -19,9 +19,9 @@
  *
  * Reads standard Linux interfaces (sysfs/procfs, boot
  * counters) that are common across the nine targets; board-specific device
- * topology comes from descriptors, never from code (R9). Network/systemd
- * mutations are dry-run recorded unless INSTR_APPLY_NETWORK=1 so the same
- * binary is safe in CI and on a laptop.
+ * topology comes from descriptors, never from code (R9). Units
+ * are only changed when mutation_allowed() says so, so the
+ * same binary is safe in CI and on a laptop.
  *
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
@@ -41,39 +41,14 @@ namespace instr
 namespace platform
 {
 
-/// @brief Name of the nftables table Instrumentation owns, and the only one it
-///        is ever permitted to create or destroy.
+/// @brief True when this process runs on a device and may reconfigure it.
 ///
-/// Instrumentation shares the kernel's ruleset with Arches-Configuration, which
-/// writes its own `webconfig` table. Neither daemon knows the other exists, so
-/// scoping is the entire safety property here: a global `flush ruleset` would
-/// drop the peer's table along with our own, and on a device where the firewall
-/// is what protects the management port that is a security failure, not merely
-/// a functional one. See Task.md B-02.
-inline constexpr const char* kInstrTable = "instr";
-/// @brief Name of the NAT table Instrumentation owns (port forwarding).
-inline constexpr const char* kInstrNatTable = "instr_nat";
-
-/// @brief Render the instrumentation nftables filter ruleset for a firewall plan.
+/// A relocated root is a test or a build host and is never changed. On the real
+/// root it is on by default; INSTR_APPLY_NETWORK=0 turns it off.
 ///
-/// The rendered text is idempotent and scoped: it declares the table empty
-/// (creating it when absent, so the delete below cannot fail with ENOENT),
-/// deletes exactly that table, then rebuilds it. No other table in the kernel
-/// is touched.
-///
-/// @param firewall The plan's `firewall` array.
-/// @return nftables script text suitable for `nft -f`.
-std::string render_firewall_ruleset(const JValue& firewall);
-
-/// @brief Render the instrumentation NAT ruleset for a port-forwarding plan.
-///
-/// Scoped and idempotent on the same terms as render_firewall_ruleset; without
-/// the delete, re-applying a plan appends duplicate DNAT rules rather than
-/// replacing them.
-///
-/// @param forwards The plan's `port_forwarding` array.
-/// @return nftables script text, or an empty string when there is nothing to do.
-std::string render_nat_ruleset(const JValue& forwards);
+/// @param root Root directory the daemon was started with; "" or "/" is the real one.
+/// @return True when changes are allowed.
+bool mutation_allowed(const std::string& root);
 
 /// @brief Native (real-board) platform implementation reading /proc, /sys, SMART and U-Boot env.
 class NativePlatform : public IPlatform
@@ -90,6 +65,13 @@ class NativePlatform : public IPlatform
     void set_sysroot(const std::string& root)
     {
         sysroot_ = root;
+    }
+
+    /// @brief Allow changes to systemd units; off until make_platform() turns it on.
+    /// @param on True on a real device.
+    void set_mutations(bool on)
+    {
+        mutations_ = on;
     }
 
 /// @brief Factory identity for first-boot key generation (REQ §6.2).
@@ -212,34 +194,12 @@ class NativePlatform : public IPlatform
 /// @param max_lines Maximum lines returned.
 /// @return Log lines, or an error.
     Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) override;
-/// @brief Render/apply a network plan (interfaces, firewall, ssh windows, wg, time).
-///
-/// The simulated platform records the plan; native shells out only when
-/// INSTR_APPLY_NETWORK=1 (never silently mutates a host).
-/// @param plan_json Rendered network plan (interfaces, firewall, ssh windows, wg, time).
-    /// @return ok(), or the error encountered.
-    Error apply_network_plan(const std::string& plan_json) override;
     /// @brief True when HQ is currently reachable.
     /// @return True when HQ is currently reachable.
     bool hq_reachable() override;
     /// @brief Measured-boot attestation state (§10).
     /// @return Measured-boot attestation state (§10).
     MeasuredBootState measured_boot() override;
-    /// @brief Write the rendered supplicant / hostapd configuration for a plan.
-    ///
-    /// The PSK is resolved by networkd from /pst immediately before this call.
-    ///
-    /// @param mode "sta" or "ap".
-    /// @param iface Interface the configuration applies to.
-    /// @param text Rendered configuration text.
-    /// @return ok(), or the error encountered.
-    Error write_wireless_conf(const std::string& mode, const std::string& iface, const std::string& text);
-    /// @brief What the last apply_network_plan did (or would have done on a host).
-    /// @return Log of executed or intended network commands.
-    const std::vector<std::string>& applied_commands() const
-    {
-        return applied_commands_;
-    }
 /// @brief Directory coredumps are written to.
 /// @return The coredump directory path.
     std::string coredump_dir() override
@@ -267,19 +227,6 @@ class NativePlatform : public IPlatform
     std::mutex kmsg_mu_; ///< Serialises /dev/kmsg follow access.
     int kmsg_follow_fd_ = -1; ///< Long-lived /dev/kmsg descriptor (-1 closed).
 
-    // Network application helpers. Every mutation goes through run_cmd /
-    // write_conf, which record what they would do and only execute when
-    // INSTR_APPLY_NETWORK=1 — so a build host is never reconfigured.
-    /// @brief Record (and conditionally execute) a network command.
-    /// @param cmd Command to record (and conditionally execute).
-    /// @return ok(), or the error encountered.
-    Error run_cmd(const std::string& cmd);
-    /// @brief Record (and conditionally execute) a config-file write.
-    /// @param path Config file to write.
-    /// @param text Configuration text.
-    /// @return ok(), or the error encountered.
-    Error write_conf(const std::string& path, const std::string& text);
-
     /// @brief Enrich a device with SMART / NVMe health where it is exposed.
     /// @param d Device to enrich with SMART/NVMe health.
     void read_smart(StorageDevice* d);
@@ -304,12 +251,12 @@ class NativePlatform : public IPlatform
     /// @param unit Unit name.
     /// @return ok() once systemd accepted the job.
     Error unit_job(const std::string& verb, const std::string& unit);
-    /// @brief True when INSTR_APPLY_NETWORK=1 (mutations allowed).
-    /// @return True when INSTR_APPLY_NETWORK=1 (mutations allowed).
+    /// @brief True when systemd units may be changed.
+    /// @return See set_mutations().
     bool apply_enabled() const;
 
-    std::vector<std::string> applied_commands_; ///< Log of executed/intended network commands.
     std::string sysroot_; ///< File-access root ("/" on device).
+    bool mutations_ = false; ///< See set_mutations().
 };
 
 } // namespace platform

@@ -104,8 +104,8 @@ gRPC-over-UDS clients of istate and of nothing else (R1).
                                   │   │WireGuard tunnel bring-up; killing  │   │storage wear: eMMC lifetime, SD     │
 ┌───────────────────────────────┐ │   │changes auto-revert if HQ is not    │   │health, SMART                       │
 │  _ctrl tools — one per daemon │ │   │reachable within the timeout        │   │samples stream to istate at a       │
-│istate_ctrl · alarm_ctrl ·     │ │   │time daemons: chrony, ptp4l,        │   │configured interval → batches       │
-│ota_ctrl · backup_ctrl ·       │ │   │phc2sys, gpsd — istate sets policy  │   │northbound via istate               │
+│istate_ctrl · alarm_ctrl ·     │ │   │time servers of chrony              │   │configured interval → batches       │
+│ota_ctrl · backup_ctrl ·       │ │   │                                    │   │northbound via istate               │
 │network_ctrl · monitor_ctrl ·  │ │   └────────────────────────────────────┘   └────────────────────────────────────┘
 │hardware_ctrl · fault_ctrl ·   │ │
 │log_ctrl · telemetry_ctrl      │ ├─────────────────────┬────────────────────────────────────────┬

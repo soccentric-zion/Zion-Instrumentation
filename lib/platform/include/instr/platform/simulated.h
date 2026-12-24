@@ -163,12 +163,6 @@ class SimulatedPlatform : public IPlatform
     /// @param line Line to append.
     void append_kernel_line(const std::string& line);
 
-    /// @brief Network plans applied (or recorded) so far — test observation.
-    /// @return Network plans applied (or recorded) so far.
-    const std::vector<std::string>& applied_plans() const
-    {
-        return applied_plans_;
-    }
     /// @brief Current LED states.
     /// @return Current LED states.
     const std::map<std::string, bool>& led_state() const
@@ -332,13 +326,6 @@ class SimulatedPlatform : public IPlatform
 /// @param max_lines Maximum lines returned.
 /// @return Log lines, or an error.
     Result<std::vector<std::string>> journal_lines(const std::string& unit, size_t max_lines) override;
-/// @brief Render/apply a network plan (interfaces, firewall, ssh windows, wg, time).
-///
-/// The simulated platform records the plan; native shells out only when
-/// INSTR_APPLY_NETWORK=1 (never silently mutates a host).
-/// @param plan_json Rendered network plan (interfaces, firewall, ssh windows, wg, time).
-    /// @return ok(), or the error encountered.
-    Error apply_network_plan(const std::string& plan_json) override;
 /// @brief True when HQ is currently reachable.
     /// @return True when HQ is currently reachable.
     bool hq_reachable() override;
@@ -447,7 +434,6 @@ class SimulatedPlatform : public IPlatform
     std::vector<std::string> restarts_; ///< Unit restarts so far.
     std::vector<std::string> kernel_log_; ///< Scripted kernel log.
     std::map<std::string, std::vector<std::string>> journal_; ///< Scripted per-unit journal.
-    std::vector<std::string> applied_plans_; ///< Recorded network plans.
 };
 
 } // namespace platform

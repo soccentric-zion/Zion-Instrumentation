@@ -60,7 +60,9 @@ inline std::unique_ptr<IPlatform> make_platform(const std::string& name, const s
     if (recognised) *recognised = true;
     if (name == "simulated") return std::make_unique<SimulatedPlatform>();
     if (name != "native" && recognised) *recognised = false;
-    return std::make_unique<NativePlatform>(sysroot);
+    auto native = std::make_unique<NativePlatform>(sysroot);
+    native->set_mutations(mutation_allowed(sysroot));
+    return native;
 }
 
 } // namespace platform

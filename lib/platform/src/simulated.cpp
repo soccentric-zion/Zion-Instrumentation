@@ -325,17 +325,6 @@ Result<std::vector<std::string>> SimulatedPlatform::journal_lines(const std::str
     if (out.size() > max_lines) out.erase(out.begin(), out.end() - long(max_lines));
     return Result<std::vector<std::string>>::good(std::move(out));
 }
-/// @brief Render/apply a network plan (interfaces, firewall, ssh windows, wg, time).
-///
-/// The simulated platform records the plan; native shells out only when
-/// INSTR_APPLY_NETWORK=1 (never silently mutates a host).
-/// @param plan_json Network plan to record.
-Error SimulatedPlatform::apply_network_plan(const std::string& plan_json)
-{
-    std::lock_guard<std::mutex> lk(mu_);
-    applied_plans_.push_back(plan_json);
-    return Error::none();
-}
 /// @brief True when HQ is currently reachable.
 bool SimulatedPlatform::hq_reachable()
 {

@@ -15,7 +15,7 @@
 // ============================================================================
 /**
  * @file daemons/networkd/include/instr/networkd/daemon.h
- * @brief networkd daemon facade: core state + command table + spoke channel
+ * @brief networkd daemon facade: core state, command table + spoke channel
  * @author Sandesh Ghimire (sandesh@soccentric)
  * @date 2026
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
@@ -23,6 +23,7 @@
 
 #pragma once
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -30,6 +31,7 @@
 #include "instr/common/command_table.h"
 #include "instr/common/config_sink.h"
 #include "instr/common/periodic.h"
+#include "instr/networkd/applier.h"
 #include "instr/networkd/domain.h"
 #include "instr/platform/platform.h"
 #include "instr/transport/transport.h"
@@ -37,47 +39,38 @@
 
 namespace instr
 {
-/// @brief networkd: network plan application, tunnel guard and remote access (§7.2).
+/// @brief networkd: network settings, firewall and remote access (§7.2).
 namespace networkd
 {
 using namespace domain;
 using namespace instr::transport;
 
-/// @brief networkd domain core: plan state, config, guard, remote access and events.
+/// @brief networkd core: the document in force, SSH windows, link state and events.
 class NetworkdCore
 {
   public:
-    /// @brief Bind the core to the platform and a clock.
-    /// @param plat Platform apply hooks.
+    /// @brief Bind the core to the platform, a clock and what applies settings.
+    /// @param plat Source of live interface state.
     /// @param ts Clock.
-    NetworkdCore(platform::IPlatform& plat, TimeSource& ts) : plat_(plat), ts_(ts)
+    /// @param applier Puts settings into force; nullptr records them only.
+    NetworkdCore(platform::IPlatform& plat, TimeSource& ts, IApplier* applier = nullptr) : plat_(plat), ts_(ts), applier_(applier ? applier : &recorder_)
     {
     }
 
-    /// @brief Runtime (non-persistent) plan state — persistent config lives in /pst via istate.
-    ///
-    /// _ctrl changes are runtime-only (§3.2). Applying an istate delivery
-    /// rebuilds the plan — interfaces, wireless, DNS, routes, firewall,
-    /// forwards — and puts it through the tunnel-loss guard, so a bad push
-    /// cannot strand the device.
+    /// @brief Settings of the daemon itself.
     struct Config
     {
         bool enabled = true;                        ///< Master switch.
-        double tunnel_guard_timeout_s = 30.0;       ///< Revert grace period.
-        bool remote_ssh_default_enabled = false;    ///< Remote access off by default.
         uint32_t remote_ssh_max_ttl_s = 8 * 3600;   ///< Window cap.
         double connectivity_probe_interval_s = 10.0;   ///< Probe cadence.
         double ssh_sweep_interval_s = 30.0;         ///< Window expiry sweep cadence.
     };
     /// @brief Current configuration.
     /// @return Current configuration.
-    const Config& config() const
-    {
-        return cfg_;
-    }
-    /// @brief Apply an istate-delivered config document.
+    Config config() const;
+    /// @brief Check and apply the document delivered by istate.
     /// @param doc Parsed, schema-validated document.
-    /// @return ok(), or an error describing why the values were refused.
+    /// @return ok(), or every problem found while checking or applying.
     Error apply_config(const ConfigDocument& doc);
     /// @brief Install a callback fired when a new config is accepted.
     /// @param f Config-accepted listener.
@@ -85,88 +78,42 @@ class NetworkdCore
     {
         on_config_ = std::move(f);
     }
-    /// @brief Build a plan from a delivered document (also used by tests).
-    /// @param doc Parsed, schema-validated document.
-    /// @return The rendered plan, or an error.
-    static Result<NetworkPlan> plan_from_config(const ConfigDocument& doc);
+
+    /// @brief Apply the current document again.
+    /// @return ok(), or what went wrong.
+    Error apply();
+    /// @brief Add a firewall rule until the next delivery.
+    /// @param rule Rule in the shape of the document.
+    /// @return ok(), or why it was refused.
+    Error add_runtime_rule(const JValue& rule);
+
+    /// @brief Open a time-boxed SSH window.
+    /// @param operator_name Who asked for it.
+    /// @param ttl_s Requested lifetime.
+    /// @return The window, or why it could not be opened.
+    Result<SshWindow> open_ssh(const std::string& operator_name, uint64_t ttl_s);
+    /// @brief Close every SSH window.
+    /// @return ok(), or what went wrong.
+    Error close_ssh();
+    /// @brief Open SSH windows.
+    std::vector<SshWindow> ssh_windows() const;
 
     /// @brief Periodic work (§7.2): expire SSH windows. Returns events to emit upward.
     /// @return Events to emit upward.
     std::vector<std::pair<std::string, std::string>> sweep_remote_access();
-    /// @brief Periodic work (§7.2): probe reachability and re-rank interfaces.
+    /// @brief Periodic work (§7.2): report links that came up or went down and re-rank interfaces.
     /// @return Events to emit upward.
     std::vector<std::pair<std::string, std::string>> probe_connectivity();
 
-    /// @brief Load a plan as the current running state (without applying).
-    /// @param plan Plan to make current without applying.
-    /// @return ok(), or an error when the plan is rejected.
-    Error load_plan(const NetworkPlan& plan);
-    /// @brief Current running plan.
-    /// @return The current running plan.
-    const NetworkPlan& plan() const
-    {
-        return plan_;
-    }
-    /// @brief Mutable plan access (runtime _ctrl edits).
-    /// @return Mutable plan access (runtime _ctrl edits).
-    NetworkPlan& mutable_plan()
-    {
-        return plan_;
-    }
-
-    /// @brief Apply the current plan through the platform (recorded/dry-run on host).
-    /// @return ok(), or the platform error.
-    Error apply();
-    /// @brief Tunnel-loss-guarded apply of a new plan (mandatory §7.2).
-    /// @param next Candidate plan.
-    /// @param timeout_s Revert grace period in seconds.
-    /// @return What happened (applied, reverted, detail).
-    TunnelGuard::Result guarded_apply(const NetworkPlan& next, double timeout_s);
-    /// @brief Simulated reachability hook (tests); production uses tunnel handshake age.
-    /// @param f Reachability hook (tests).
-    void set_reachability_fn(std::function<bool()> f)
-    {
-        reachability_ = std::move(f);
-    }
-    /// @brief Test seam: override the guard clock (monotonic seconds by default).
-    /// @param f Guard clock hook (tests).
-    void set_clock_fn(std::function<double()> f)
-    {
-        clock_fn_ = std::move(f);
-    }
-
-    /// @brief Remote-access manager access.
-    /// @return Remote-access manager access.
-    RemoteAccessManager& ssh()
-    {
-        return ssh_;
-    }
-    /// @brief Script tunnel state (tests).
-    /// @param up Tunnel state to script.
-    void set_tunnel_up(bool up)
-    {
-        tunnel_up_ = up;
-    }
-    /// @brief Current tunnel state.
-    bool tunnel_up() const
-    {
-        return tunnel_up_;
-    }
-
-    /// @brief Apply the time policy passed down from istate; renders daemon configs.
-    /// @param policy Time policy from istate.
-    /// @return ok(), or the render/apply error.
-    Error apply_time_policy(const TimePolicy& policy);
-    /// @brief Rendered time-daemon configuration.
-    /// @return The rendered time-daemon configuration.
-    const TimeDaemonConfig& time_daemons() const
-    {
-        return time_daemons_;
-    }
-
-    /// @brief Render effective state as JSON (ctrl "status").
+    /// @brief The document in force.
+    /// @return A copy.
+    settings::Settings current() const;
+    /// @brief Render effective state as JSON (ctrl "status"). Holds no secret.
     /// @return The effective state as JSON.
     std::string status_json() const;
+    /// @brief Interfaces of the document, best uplink first.
+    /// @return Names.
+    std::vector<std::string> ranking() const;
 
     /// @brief Wall seconds (best-effort when the clock is unlocked: monotonic fallback).
     int64_t wall_now_s() const
@@ -182,29 +129,29 @@ class NetworkdCore
         event_sink_ = std::move(f);
     }
 
-    /// @brief Platform access.
-    /// @return Platform access.
-    platform::IPlatform& platform()
-    {
-        return plat_;
-    }
-
   private:
-    platform::IPlatform& plat_;        ///< Platform apply hooks (not owned).
+    /// @brief Apply @p s and remember the outcome; mu_ is held.
+    Error apply_locked(const settings::Settings& s);
+    void emit(const std::vector<std::pair<std::string, std::string>>& events);
+
+    platform::IPlatform& plat_;         ///< Live interface state (not owned).
     TimeSource& ts_;                    ///< Clock (not owned).
+    RecordingApplier recorder_;         ///< Used when no applier is given.
+    IApplier* applier_;                 ///< Puts settings into force (not owned).
+    mutable std::mutex mu_;             ///< Guards everything below: channel, ctrl and timer threads call in.
     Config cfg_;                        ///< Current configuration.
-    std::function<void(const Config&)> on_config_;   ///< Config-accepted listener.
-    NetworkPlan plan_;                  ///< Current running plan.
+    settings::Settings settings_;       ///< Document in force.
+    bool configured_ = false;           ///< A document has been applied.
     RemoteAccessManager ssh_;           ///< Remote-access windows.
-    TimeDaemonConfig time_daemons_;     ///< Rendered time-daemon configs.
-    bool tunnel_up_ = false;            ///< Tracked tunnel state.
-    std::function<bool()> reachability_;      ///< Reachability hook (tests).
-    std::function<double()> clock_fn_;        ///< Guard clock hook (tests).
-    std::function<void(const std::string&, const std::string&)> event_sink_;   ///< Event sink.
+    std::string last_error_;            ///< Problems of the last apply.
+    int64_t last_apply_s_ = 0;          ///< Wall time of the last apply.
+    std::map<std::string, bool> links_; ///< Last seen carrier per interface.
     std::vector<std::string> last_rank_;       ///< Last computed interface ranking.
+    std::function<void(const Config&)> on_config_;   ///< Config-accepted listener.
+    std::function<void(const std::string&, const std::string&)> event_sink_;   ///< Event sink.
 };
 
-/// @brief Build the networkd ctrl command table (plan, wifi, ssh, status).
+/// @brief Build the networkd ctrl command table (status, firewall, ssh).
 /// @param core Domain core the table reads from.
 /// @return The command table.
 CommandTable build_networkd_table(NetworkdCore* core);
