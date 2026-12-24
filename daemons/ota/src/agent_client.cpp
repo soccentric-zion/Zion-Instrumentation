@@ -227,9 +227,9 @@ Result<std::string> AgentClient::upload(const UploadSpec& spec, const NextChunk&
         auto chunk = next();
         if (!chunk.ok())
         {
-            // The agent keeps what it has, so the next attempt continues there.
+            // The agent keeps an incomplete upload, so the next attempt continues
+            // there. Not cancelled: that would drop chunks still on their way.
             source = chunk.error;
-            call.ctx.TryCancel();
             break;
         }
         if (chunk->empty()) break;
