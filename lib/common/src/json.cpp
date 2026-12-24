@@ -487,10 +487,16 @@ void check_scalar_keywords(const JValue& schema, const JValue& v, const std::str
         }
         if (const JValue* p = schema.find("pattern"))
         {
+            // std::regex recurses once per character: an oversized string must
+            // not be able to exhaust the stack.
+            constexpr size_t kMaxPatternInput = 4096;
+            const JValue* about = schema.find("description");
+            const std::string expected = about ? " (expected: " + about->as_string() + ")" : "";
             try
             {
                 std::regex re(p->as_string());
-                if (!std::regex_search(s, re)) add_issue(issues, path, "string does not match pattern");
+                if (s.size() > kMaxPatternInput) { add_issue(issues, path, "string too long"); }
+                else if (!std::regex_search(s, re)) { add_issue(issues, path, "string does not match pattern" + expected); }
             }
             catch (const std::regex_error&)
             {

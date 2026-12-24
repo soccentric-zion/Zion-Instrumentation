@@ -209,3 +209,19 @@ TEST(JsonSchema, NestedObjectsAndArrays)
     EXPECT_TRUE(saw_nested);
     EXPECT_TRUE(saw_addl);
 }
+
+/// @brief A pattern failure says what was expected, and huge input is refused instead of overflowing the stack.
+TEST(JsonSchema, PatternFailureExplainsAndBoundsItsInput)
+{
+    auto schema = json_parse(R"({"type":"object","properties":{"p":{"type":"string","description":"Lower case word.","pattern":"^([a-z]|[0-9])*$"}}})");
+    ASSERT_TRUE(schema.ok());
+    std::vector<JsonValidator::Issue> issues;
+    JValue doc = JValue::object();
+    doc.set("p", JValue(std::string("NO")));
+    EXPECT_FALSE(JsonValidator::validate(*schema, doc, &issues));
+    ASSERT_EQ(issues.size(), 1u);
+    EXPECT_EQ(issues[0].path, "/p");
+    EXPECT_NE(issues[0].message.find("Lower case word."), std::string::npos);
+    doc.set("p", JValue(std::string(4 * 1024 * 1024, 'a')));
+    EXPECT_FALSE(JsonValidator::validate(*schema, doc, &issues));
+}
