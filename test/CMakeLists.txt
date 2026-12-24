@@ -129,6 +129,7 @@ gtest_discover_tests(integration_backup)
 add_executable(integration_application integration/application.cpp)
 target_link_libraries(integration_application PRIVATE
   instr_istate_lib instr_alarms_lib instr_telemetry_lib)
+target_compile_definitions(integration_application PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_application)
 
 # ---- istate ↔ HQ session (§3.4, §11): reconnect pacing against an absent,

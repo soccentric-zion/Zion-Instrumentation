@@ -37,6 +37,7 @@
  * @copyright (C) 2026 SOCCENTRIC. Licensed under AGPL-3.0-only.
  */
 
+#include <algorithm>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -50,6 +51,7 @@
 #include "instr/alarms/daemon.h"
 #include "instr/common/filesystem.h"
 #include "instr/common/log.h"
+#include "instr/alarms_gen.h"
 #include "instr/istate/core.h"
 #include "instr/istate/hubs.h"
 #include "instr/platform/simulated.h"
@@ -105,7 +107,8 @@ struct AppTopology
     std::unique_ptr<telemetry::TelemetrySpoke> tel_spoke;
     CommandTable tel_table;
 
-    AppTopology()
+    /// @param crashed Start like after a power cut.
+    explicit AppTopology(bool crashed = false)
     {
         // A Unix socket address is limited to ~108 bytes; keep the path short.
         char tpl[] = "/tmp/instr-app-XXXXXX";
@@ -119,6 +122,7 @@ struct AppTopology
         opts.liveness_hang_timeout_s = 60;
         fs.mkdirs("/pst");
         plat.set_hq_reachable(true);
+        if (crashed) fs.write("/pst/state/istate/has-run", "1");
 
         core = std::make_unique<IstateCore>(opts, fs, plat, ts, log);
         core->set_default_provider([this] { return defaults(); });
@@ -154,6 +158,8 @@ struct AppTopology
         alarm_core = std::make_unique<alarms::AlarmsCore>(fs, "/pst/state/alarms/active.db", ts);
         auto entries = alarms::domain::load_catalog_entries(kCatalog);
         if (entries.ok()) alarm_core->manager().merge_catalog(*entries);
+        auto shipped = alarms::domain::load_catalog_entries(*NativeFileSystem().read(std::string(REPO_ROOT) + "/system/defaults/alarms/catalog.yaml"));
+        if (shipped.ok()) alarm_core->manager().merge_catalog(*shipped);
         alarm_table = alarms::build_alarms_table(alarm_core.get());
         alarm_spoke = std::make_unique<alarms::AlarmsSpoke>(alarm_core.get(), &log, &alarm_table, target("alarms"), "1.0.0");
         alarm_spoke->start();
@@ -198,6 +204,23 @@ TEST(Application, HasItsOwnSocketDistinctFromTheCtrlSockets)
     struct stat st;
     ASSERT_EQ(::stat((t.run_dir + "/application.sock").c_str(), &st), 0) << "no application socket: colocated applications have no way in";
     EXPECT_TRUE(S_ISSOCK(st.st_mode));
+}
+
+/// @brief What istate finds before the Alarms daemon has started is an alarm all the same.
+TEST(Application, AlarmsFoundDuringBootReachTheAlarmsDaemon)
+{
+    AppTopology t(true);
+    t.core->raise_alarm(INSTR_ALARM_ISTATE_BUDGET_WARNING, "over before it could be told");
+    t.core->clear_alarm(INSTR_ALARM_ISTATE_BUDGET_WARNING);
+    t.start_alarms();
+    const auto raised = [&](uint32_t id) {
+        const auto ev = t.core->timeline().events();
+        return std::count_if(ev.begin(), ev.end(), [&](const auto& e) { return e.kind == "alarm" && e.detail_json.find(std::to_string(id)) != std::string::npos; });
+    };
+    EXPECT_TRUE(AppTopology::wait_for([&] { return raised(INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN) == 1; }));
+    t.core->raise_alarm(INSTR_ALARM_ISTATE_BUDGET_EXCEEDED, "now");
+    EXPECT_TRUE(AppTopology::wait_for([&] { return raised(INSTR_ALARM_ISTATE_BUDGET_EXCEEDED) == 1; }));
+    EXPECT_EQ(raised(INSTR_ALARM_ISTATE_BUDGET_WARNING), 0);
 }
 
 /// @brief Applications read system info without ever opening /pst (R4).

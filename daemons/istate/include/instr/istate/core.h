@@ -28,6 +28,7 @@
 #pragma once
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include "instr/common/log.h"
 #include "instr/istate/config_backup.h"
@@ -441,6 +442,13 @@ class IstateCore
     bool relay(const std::string& daemon, const transport::GenericHubMsg& m);
     /// @brief Report what became of a change, and push the previous config when it was undone.
     void change_event(const ConfigService::ChangeEvent& ev);
+    /// @brief Send an alarm change to the Alarms daemon. Call with alarm_mu_ held.
+    /// @param alarm_id Packed alarm identity.
+    /// @param text Text to raise it with; none clears it.
+    /// @return False when the daemon is not connected.
+    bool send_alarm(uint32_t alarm_id, const std::optional<std::string>& text);
+    /// @brief Send an alarm change, or hold it until the Alarms daemon registers.
+    void change_alarm(uint32_t alarm_id, std::optional<std::string> text);
     /// @brief Bring an older configuration up to this release's schema.
     /// @param default_yaml Image default YAML per daemon.
     void migrate_config(const std::map<std::string, std::string>& default_yaml);
@@ -477,8 +485,8 @@ class IstateCore
     std::mutex relay_mu_;              ///< Guards pending_relays_.
     uint64_t next_relay_id_ = 1;       ///< Relay id generator.
     std::vector<std::string> capabilities_;       ///< Board capability manifest.
-    ///< Conditions found during boot, before the Alarms daemon has attached.
-    std::vector<std::pair<uint32_t, std::string>> pending_alarms_;
+    std::mutex alarm_mu_;              ///< Guards held_alarms_, and keeps raise and clear in order.
+    std::map<uint32_t, std::optional<std::string>> held_alarms_;   ///< What the Alarms daemon missed: the text to raise with, or none to clear.
     std::atomic<bool> observed_clean_shutdown_{false};   ///< Result of the marker check at boot.
     std::mutex relay_fn_mu_;           ///< Guards relay_fn_: the servers install it when spokes may already be connected.
     std::shared_ptr<const RelayFn> relay_fn_;   ///< Hub-message relay into spoke sessions.

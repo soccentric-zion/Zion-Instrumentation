@@ -92,8 +92,9 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     {
         log_.critical("istate", "/pst unrecoverable files: booting unprovisioned", {{"files", std::to_string(mount.corrupt.size())}});
         timeline_.append("boot", "istate", "{\"pst_corrupt\":true}", ts_);
-        pending_alarms_.push_back({INSTR_ALARM_ISTATE_PST_CORRUPT, std::to_string(mount.corrupt.size()) + " /pst file(s) failed both copies"});
+        raise_alarm(INSTR_ALARM_ISTATE_PST_CORRUPT, std::to_string(mount.corrupt.size()) + " /pst file(s) failed both copies");
     }
+    else { clear_alarm(INSTR_ALARM_ISTATE_PST_CORRUPT); } // may be left from an earlier start
     // Unclean shutdown detection (§11). Two marks under /pst/state/istate: one
     // says that istate has run, the other that it was stopped properly. With
     // neither this is the first start (or the first after a reset), and there
@@ -104,8 +105,9 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     {
         log_.warning("istate", "previous shutdown was not clean");
         timeline_.append("boot", "istate", "{\"unclean_shutdown\":true}", ts_);
-        pending_alarms_.push_back({INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN, "previous shutdown left no clean-shutdown marker"});
+        raise_alarm(INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN, "previous shutdown left no clean-shutdown marker");
     }
+    else { clear_alarm(INSTR_ALARM_ISTATE_UNCLEAN_SHUTDOWN); } // may be left from an earlier start
     // From here on a crash or power cut leaves only the first mark.
     fs_.mkdirs(opts_.pst_root + "/state/istate");
     fs_.write(running_marker_path(), std::to_string(ts_.wall_ns()));
@@ -161,12 +163,6 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
 
     // 6. The daemons istate's watchdog keep-alive depends on (see main.cpp).
     orchestrator_.set_required({"faults", "monitord", "hardware", "networkd"});
-
-    // Alarms observed during boot are raised now that the relay exists. They
-    // are queued rather than dropped: the Alarms daemon starts after istate,
-    // so a boot-time condition would otherwise be silently lost.
-    for (const auto& a : pending_alarms_) raise_alarm(a.first, a.second);
-    pending_alarms_.clear();
 
     audit_.load();
     if (auto by = pst_.system_reset_done(); by.ok())
@@ -560,6 +556,11 @@ void IstateCore::on_spoke_registration(const common::RegistrationRequest& req, b
     }
     std::string reason;
     orchestrator_.register_spoke(req.daemon(), req.build_version(), req.proto_schema_version(), caps, &reason);
+    if (req.daemon() == "alarms")
+    {
+        std::lock_guard<std::mutex> lk(alarm_mu_);
+        for (auto it = held_alarms_.begin(); it != held_alarms_.end() && send_alarm(it->first, it->second);) it = held_alarms_.erase(it);
+    }
     timeline_.append("registration", req.daemon(), "{\"accepted\":true,\"build\":\"" + req.build_version() + "\"}", ts_);
 }
 
@@ -568,31 +569,39 @@ void IstateCore::on_spoke_registration(const common::RegistrationRequest& req, b
 /// @param text Additional text.
 void IstateCore::raise_alarm(uint32_t alarm_id, const std::string& text)
 {
-    JValue args = JValue::object();
-    args.set("id", JValue(double(alarm_id)));
-    args.set("owner", JValue(std::string("istate")));
-    args.set("text", JValue(text));
-    transport::GenericHubMsg m;
-    m.has_command = true;
-    m.command.set_op("raise");
-    m.command.set_json_args(args.dump());
-    m.command.set_issued_by("istate");
-    (void)relay("alarms", m);
+    change_alarm(alarm_id, text);
 }
 
 /// @brief Clear an istate-declared alarm through the relay.
 /// @param alarm_id Packed alarm identity.
 void IstateCore::clear_alarm(uint32_t alarm_id)
 {
+    change_alarm(alarm_id, std::nullopt);
+}
+
+/// @copydoc change_alarm
+void IstateCore::change_alarm(uint32_t alarm_id, std::optional<std::string> text)
+{
+    std::lock_guard<std::mutex> lk(alarm_mu_);
+    held_alarms_.erase(alarm_id);
+    // The Alarms daemon starts after istate and may restart: what it cannot
+    // take now it gets when it registers. The last change of each alarm counts.
+    if (!send_alarm(alarm_id, text)) held_alarms_[alarm_id] = std::move(text);
+}
+
+/// @copydoc send_alarm
+bool IstateCore::send_alarm(uint32_t alarm_id, const std::optional<std::string>& text)
+{
     JValue args = JValue::object();
     args.set("id", JValue(double(alarm_id)));
     args.set("owner", JValue(std::string("istate")));
+    if (text) args.set("text", JValue(*text));
     transport::GenericHubMsg m;
     m.has_command = true;
-    m.command.set_op("clear");
+    m.command.set_op(text ? "raise" : "clear");
     m.command.set_json_args(args.dump());
     m.command.set_issued_by("istate");
-    (void)relay("alarms", m);
+    return relay("alarms", m);
 }
 
 /// @brief Push a daemon's current config over its session.
