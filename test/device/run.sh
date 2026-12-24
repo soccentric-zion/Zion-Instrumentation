@@ -1,0 +1,84 @@
+#!/bin/bash
+# Boots the shipped units under a real systemd in a container and checks them:
+# all ten daemons active with no restarts, socket and file ownership, polkit
+# decisions, and recovery after istate or a spoke is killed. Needs Docker and
+# a finished `make build`. The container is not privileged beyond SYS_ADMIN
+# and NET_ADMIN in its own namespaces.
+#
+#   test/device/run.sh [container-name]
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+NAME=${1:-instr-device-test-$$}
+IMAGE=instr-device-test
+fails=0
+
+docker build -q -t "$IMAGE" "$ROOT/test/device" >/dev/null
+trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
+docker run -d --name "$NAME" --cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+    --security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt writable-cgroups=true \
+    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -v "$ROOT":/src:ro "$IMAGE" >/dev/null
+
+in_c() { docker exec "$NAME" "$@"; }
+check() { # description, command...
+    local what=$1; shift
+    if "$@" >/dev/null 2>&1; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
+}
+refuse() { local what=$1; shift; if "$@" >/dev/null 2>&1; then echo "FAIL  $what"; fails=$((fails + 1)); else echo "ok    $what"; fi; }
+wait_for() { # seconds, command...
+    local n=$1; shift
+    for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+    return 1
+}
+SPOKES="networkd monitord hardware faults alarms logmanager telemetry ota backup"
+all_active() { local d; for d in istate $SPOKES; do in_c systemctl is-active --quiet "instr-$d" || return 1; done; }
+all_ready() { [ "$(in_c istate_ctrl spokes 2>/dev/null | grep -o '"state": *"ready"' | wc -l)" = 9 ]; }
+as() { local u=$1; shift; in_c setpriv --reuid "$u" --regid instr --init-groups "$@"; }
+
+check "all ten units become active" wait_for 60 all_active
+check "all nine spokes are ready" wait_for 60 all_ready
+sleep 10
+for d in istate $SPOKES; do
+    n=$(in_c systemctl show -p NRestarts --value "instr-$d")
+    check "instr-$d has not restarted ($n)" test "$n" = 0
+done
+check "systemd-analyze verify" in_c sh -c 'out=$(systemd-analyze verify /usr/lib/systemd/system/instr-*.service 2>&1 | grep instr-); test -z "$out"'
+check "no file in /pst is group- or world-accessible" in_c sh -c 'test -z "$(find /pst -type f -perm /077)"'
+check "socket directory" in_c sh -c 'test "$(stat -c "%a %U %G" /run/instrumentation)" = "1775 instr-istate instr"'
+for d in $SPOKES; do
+    check "$d.sock ownership" in_c sh -c "test \"\$(stat -c '%a %U %G' /run/instrumentation/$d.sock)\" = '660 instr-$d instr-istate'"
+    check "$d-ctrl.sock ownership" in_c sh -c "test \"\$(stat -c '%a %U' /run/instrumentation/$d-ctrl.sock)\" = '600 instr-$d'"
+done
+check "configuration.sock ownership" in_c sh -c 'test "$(stat -c "%a %U %G" /run/instrumentation/configuration.sock)" = "660 instr-istate instr-config"'
+check "application.sock ownership" in_c sh -c 'test "$(stat -c "%a %U %G" /run/instrumentation/application.sock)" = "660 instr-istate instr-apps"'
+check "webconfig may open configuration.sock" in_c setpriv --reuid webconfig --regid webconfig --init-groups test -w /run/instrumentation/configuration.sock
+refuse "a spoke may not open configuration.sock" as instr-alarms test -w /run/instrumentation/configuration.sock
+refuse "a spoke may not open another's socket" as instr-alarms test -w /run/instrumentation/ota.sock
+refuse "a spoke may not read another's state" as instr-alarms ls /pst/state/ota
+
+S="systemctl --no-ask-password --no-block"
+check "polkit: istate may restart a spoke" as instr-istate $S restart instr-telemetry.service
+refuse "polkit: istate may not touch dbus.service" as instr-istate $S restart dbus.service
+refuse "polkit: istate may not reboot" as instr-istate $S start reboot.target
+refuse "polkit: a spoke may not restart another" as instr-alarms $S restart instr-telemetry.service
+refuse "polkit: networkd may not restart istate" as instr-networkd $S restart instr-istate.service
+
+check "all ready again after the restart" wait_for 60 all_ready
+in_c systemctl kill -s KILL instr-istate.service
+sleep 3
+check "all nine spokes re-attach after istate is killed" wait_for 60 all_ready
+in_c systemctl kill -s KILL instr-monitord.service
+sleep 1
+check "a killed spoke comes back" wait_for 60 all_ready
+start=$(date +%s)
+in_c systemctl restart instr-istate.service
+check "istate stops and starts promptly with spokes attached" test $(($(date +%s) - start)) -lt 12
+check "all ready after istate restarts" wait_for 60 all_ready
+check "no spoke was restarted by any of it" in_c sh -c 'for d in networkd hardware faults alarms logmanager ota backup; do test "$(systemctl show -p NRestarts --value instr-$d)" = 0 || exit 1; done'
+
+if [ "$fails" -gt 0 ]; then
+    in_c systemctl --no-pager list-units --all 'instr-*' || true
+    in_c journalctl --no-pager -p warning -n 60 || true
+    echo "$fails check(s) failed"
+    exit 1
+fi
+echo "all checks passed"
