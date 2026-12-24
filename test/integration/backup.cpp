@@ -66,6 +66,7 @@ struct BackupStack : ::testing::Test
         backups = std::make_unique<backup::BackupCore>(fs, o.pst_root + "/backup", ts);
         table = backup::build_backup_table(backups.get());
         spoke = std::make_unique<backup::BackupSpoke>(backups.get(), &log, &table, "unix:" + o.run_dir + "/backup.sock", "test");
+        spoke->set_schema(*load_schema_text(*fs.read(std::string(REPO_ROOT) + "/schemas/backup.schema.json")));
         spoke->start();
         ASSERT_TRUE(wait_until([this] { return spoke->config_revision() > 0; }));
     }
@@ -143,6 +144,34 @@ TEST_F(BackupStack, NetworkSettingsAreOnTrial)
     core->tick_changes();
     EXPECT_EQ(network(), changed);
     EXPECT_EQ(min_version(), "1.2.3");
+}
+
+/// @brief What an earlier release stored or backed up still loads, without the settings that are gone.
+TEST_F(BackupStack, SettingsOfEarlierReleasesStillLoad)
+{
+    const std::string ota = "enabled: true\nconfirm_timeout_s: 600\ntick_interval_s: 5\nbandwidth_limit_bytes_per_s: 0\nswupdate_binary: /usr/bin/swupdate\nmin_version: 1.2.3\nmaintenance_windows: []\n";
+    const std::string bak = "enabled: true\npaths: [/pst/system]\nexcludes: [a, b]\ndestination: local\nlocal_dir: /pst/backup\nschedule_enabled: true\nschedule_interval_s: 7200\n";
+    ASSERT_TRUE(core->pst().write_protected("system/ota/config.yaml", ota).ok());
+    ASSERT_TRUE(core->pst().write_protected("system/ota/origins.yaml", "confirm_timeout_s: local\nmin_version: local\n").ok());
+    ASSERT_TRUE(core->pst().write_protected("system/backup/config.yaml", bak).ok());
+    for (const char* d : {"ota", "backup"}) core->config_service().set_schema(d, *load_schema_text(*fs.read(std::string(REPO_ROOT) + "/schemas/" + d + ".schema.json")));
+
+    // Delivered to a daemon that validates against today's schema.
+    const uint64_t before = spoke->config_revision();
+    ASSERT_TRUE(core->deliver_config("backup"));
+    ASSERT_TRUE(wait_until([&] { return spoke->config_revision() > before; }));
+    EXPECT_EQ(backups->config().schedule_interval_s, 7200);
+    // Changed on top.
+    auto r = core->config_service().set("ota", "log_level: DEBUG\n", Origin::Hq, false);
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(min_version(), "1.2.3");
+    EXPECT_FALSE(core->config_service().get("ota")->has("confirm_timeout_s"));
+    // Restored from an old archive.
+    Error e = core->restore_config({{"ota/config.yaml", ota}, {"backup/config.yaml", bak}}, "1", "test");
+    EXPECT_TRUE(e.ok()) << e.str();
+    EXPECT_EQ(core->config_service().get("backup")->get_int("schedule_interval_s"), 7200);
+    // A new document with them is still a mistake.
+    EXPECT_FALSE(core->config_service().set("ota", "tick_interval_s: 5\n", Origin::Hq, false).ok);
 }
 
 /// @brief The operator's commands: create, list, verify, preview, restore.

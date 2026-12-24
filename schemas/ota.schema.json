@@ -21,24 +21,9 @@
       ],
       "description": "Runtime log level for this daemon (\u00a74)."
     },
-    "confirm_timeout_s": {
-      "type": "number",
-      "minimum": 1,
-      "description": "Unused: Zion-OTA-Agent decides when a trial is confirmed or rolled back. Still accepted so that stored configurations load."
-    },
     "min_version": {
       "type": "string",
       "description": "Anti-rollback floor (\u00a77.9)."
-    },
-    "bandwidth_limit_bytes_per_s": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Unused; still accepted so that stored configurations load."
-    },
-    "tick_interval_s": {
-      "type": "number",
-      "minimum": 0.1,
-      "description": "Unused; still accepted so that stored configurations load."
     },
     "maintenance_windows": {
       "type": "array",

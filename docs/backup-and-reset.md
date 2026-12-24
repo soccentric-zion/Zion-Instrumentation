@@ -43,6 +43,12 @@ go back. While a network change waits for its confirmation, a restore is refused
 
 A daemon that is not in the archive keeps its configuration.
 
+## System reset
+
+Puts every setting back to the image defaults and clears `/pst/state`. The
+pairing with HQ, the tunnel keys and peer, the hostname, `/pst/factory` and
+`/pst/backup` stay, so the device can still reach HQ afterwards.
+
 ## Factory reset
 
 | Cleared | Kept |

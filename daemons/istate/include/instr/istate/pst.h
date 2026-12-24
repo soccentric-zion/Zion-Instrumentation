@@ -51,6 +51,14 @@ namespace istate
 /// boot after an update migrates rather than silently running without them (§6, §7.9).
 inline constexpr const char* kConfigSchemaVersion = "1";
 
+/// @brief Remove settings that earlier releases had and this one does not.
+///
+/// Schemas refuse unknown keys, so a configuration stored or backed up by an
+/// earlier release would otherwise not load any more.
+/// @param daemon Daemon the document belongs to.
+/// @param doc Document to clean.
+void drop_retired_settings(const std::string& daemon, ConfigDocument* doc);
+
 /// @brief Order for instr-factory-reset.service, relative to /pst.
 inline constexpr const char* kFactoryResetMarker = "system/.factory-reset";
 
@@ -194,7 +202,10 @@ class PstStore
     /// @return Added paths.
     std::vector<std::string> migrate(const std::map<std::string, std::string>& new_defaults);
 
-    /// @brief System reset (§6.1): wipes system/ and state/; keeps factory/ and backup/; reseeds system/ from image defaults after.
+    /// @brief System reset (§6.1): wipes system/ and state/ and reseeds system/ from image defaults.
+    ///
+    /// Keeps factory/, backup/ and, in system/, the pairing with HQ and the
+    /// tunnel keys: a reset ordered from afar must not cut the device off.
     /// @param defaults Image defaults for reseeding system/.
     /// @return ok(), or the reset error.
     Error system_reset(const std::map<std::string, std::string>& defaults);
@@ -217,7 +228,7 @@ class PstStore
 
   private:
     /// @brief Remove everything inside a directory, keeping the directory itself.
-    Error clear_dir(const std::string& rel);
+    Error clear_dir(const std::string& rel, const std::vector<std::string>& keep = {});
     /// @brief Empty every state directory istate has access to.
     Error clear_state();
 

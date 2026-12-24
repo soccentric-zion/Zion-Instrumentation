@@ -167,6 +167,10 @@ class ConfigDocument
     /// @return The added dot-paths.
     std::vector<std::string> merge_release(const ConfigDocument& defaults);
 
+    /// @brief Remove a key with everything below it.
+    /// @param key Dot-path.
+    void drop(const std::string& key);
+
     /// @brief System reset: drop everything except origin=Default entries (REQ §6.1).
     void reset_to_defaults();
 

@@ -390,6 +390,17 @@ std::vector<std::string> ConfigDocument::merge_release(const ConfigDocument& def
     return added;
 }
 
+/// @copydoc drop
+void ConfigDocument::drop(const std::string& key)
+{
+    auto prune = [&](auto& c, auto name) {
+        for (auto it = c.begin(); it != c.end();) it = name(*it) == key || name(*it).rfind(key + ".", 0) == 0 ? c.erase(it) : std::next(it);
+    };
+    prune(values_, [](const auto& kv) -> const std::string& { return kv.first; });
+    prune(origins_, [](const auto& kv) -> const std::string& { return kv.first; });
+    prune(strings_, [](const std::string& s) -> const std::string& { return s; });
+}
+
 /// @brief System reset: drop everything except origin=Default entries (REQ §6.1).
 void ConfigDocument::reset_to_defaults()
 {

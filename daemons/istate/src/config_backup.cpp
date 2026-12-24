@@ -117,7 +117,10 @@ Error ConfigBackup::validate(const Files& files) const
                 if (!s.ok()) return s.error;
                 schema = *s;
             }
-            auto doc = ConfigDocument::parse(kv.second, schema, kv.first);
+            auto doc = ConfigDocument::parse(kv.second, JValue::object(), kv.first);
+            if (!doc.ok()) return doc.error;
+            drop_retired_settings(daemon, &*doc); // the archive may come from an earlier release
+            doc = ConfigDocument::parse((*doc).to_yaml(), schema, kv.first);
             if (!doc.ok()) return doc.error;
             continue;
         }

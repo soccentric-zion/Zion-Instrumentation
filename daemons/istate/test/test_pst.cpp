@@ -128,6 +128,28 @@ TEST(PstStore, SystemResetWipesSystemAndStateKeepsFactoryBackup)
     EXPECT_EQ((*doc).get_int("interval"), 5); // reseeded from image defaults
 }
 
+/// @brief A system reset leaves the pairing with HQ and the tunnel keys, and nothing else.
+TEST(PstStore, SystemResetKeepsThePairing)
+{
+    PstFixture f;
+    f.pst.mount();
+    f.pst.seed_defaults(f.defaults);
+    const std::vector<std::string> kept = {"system/istate/hq-link.yaml", "system/istate/wg-public.key", "system/istate/hostname", "system/networkd/wg-private.key", "system/networkd/wg-peer.yaml"};
+    for (const auto& k : kept) ASSERT_TRUE(f.pst.write_protected(k, "value of " + k).ok());
+    ASSERT_TRUE(f.pst.write_protected("system/istate/pending-change.json", "x").ok());
+    f.fs.write("/pst/system/networkd/hq-link.yaml", "not the pairing");
+    ASSERT_TRUE(f.pst.system_reset(f.defaults).ok());
+    for (const auto& k : kept)
+    {
+        f.fs.write("/pst/" + k, "damaged"); // the second copy survived too
+        auto v = f.pst.read_protected(k);
+        ASSERT_TRUE(v.ok()) << k;
+        EXPECT_EQ(*v, "value of " + k);
+    }
+    EXPECT_FALSE(f.fs.exists("/pst/system/istate/pending-change.json"));
+    EXPECT_FALSE(f.fs.exists("/pst/system/networkd/hq-link.yaml"));
+}
+
 /// @brief A factory reset is ordered and removes nothing by itself: root does, at the next boot.
 TEST(PstStore, FactoryResetIsOrdered)
 {
