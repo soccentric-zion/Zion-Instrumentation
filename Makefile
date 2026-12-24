@@ -26,7 +26,7 @@ IMAGE_DEP :=
 endif
 
 .DEFAULT_GOAL := build
-.PHONY: setup docker-image docker-install help build test test-network check-format format tidy clean
+.PHONY: setup docker-image docker-install help build test test-network test-device check-format format tidy clean
 
 help:
 	@echo 'Zion Instrumentation — make targets (host-native, PRESET=$(PRESET)):'
@@ -48,6 +48,9 @@ test: build
 	tools/ci/check_agent_proto.sh
 	tools/ci/check_ota_agent_proto.sh
 	$(RUN) ctest --preset $(PRESET) --output-on-failure
+
+test-device: build
+	test/device/run.sh
 
 test-network: build
 	test/network/run.sh

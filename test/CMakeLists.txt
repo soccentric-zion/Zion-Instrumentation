@@ -155,6 +155,13 @@ target_link_libraries(unit_ctrl_surface PRIVATE
   instr_ota_lib instr_backup_lib instr_ctrl)
 gtest_discover_tests(unit_ctrl_surface)
 
+# ---- the ten daemon binaries as processes ----
+add_executable(integration_daemons integration/daemons.cpp)
+target_link_libraries(integration_daemons PRIVATE instr_ctrl instr_common)
+target_compile_definitions(integration_daemons PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}" DAEMON_DIR="${CMAKE_BINARY_DIR}/daemons")
+add_dependencies(integration_daemons istate networkd monitord hardware faults alarms logmanager telemetry ota backup)
+gtest_discover_tests(integration_daemons PROPERTIES TIMEOUT 300)
+
 # ---- load generator for test/device/run.sh ----
 add_executable(telemetry_load device/telemetry_load.cpp)
 target_link_libraries(telemetry_load PRIVATE instr_ctrl instr_common)
