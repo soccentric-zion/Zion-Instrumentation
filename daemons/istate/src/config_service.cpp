@@ -182,6 +182,11 @@ std::string ConfigService::drift_report_json(const std::string& daemon) const
 /// @return The document to store, or what is wrong with it.
 Result<ConfigDocument> ConfigService::merge(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force, const ConfigDocument* current, std::vector<std::string>* rejected) const
 {
+    // main() installs a schema for every daemon there is.
+    const bool known = schemas_.empty() || schemas_.count(daemon) || current;
+    if (!daemon_name(daemon) || !known) return Result<ConfigDocument>::fail(Errc::InvalidArgument, "unknown daemon");
+    // Merging into nothing would drop every other setting without a word.
+    if (!current && !force && pst_.exists("system/" + daemon + "/config.yaml")) return Result<ConfigDocument>::fail(Errc::InvalidArgument, "the stored configuration is damaged; force the change, or reset, to start from this document");
     // An incoming document may hold a part only, so `required` is checked on
     // the merged one.
     auto sit = schemas_.find(daemon);

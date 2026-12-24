@@ -60,6 +60,11 @@ inline constexpr const char* kConfigSchemaVersion = "1";
 /// @param doc Document to clean.
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc);
 
+/// @brief Is this a name a daemon can have? It becomes part of a path in /pst.
+/// @param name Name from a request.
+/// @return True for 1 to 32 lower-case letters.
+bool daemon_name(const std::string& name);
+
 /// @brief Order for instr-factory-reset.service, relative to /pst.
 inline constexpr const char* kFactoryResetMarker = "system/.factory-reset";
 /// @brief Order for a system reset, for the same unit; holds who asked.

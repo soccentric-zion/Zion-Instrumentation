@@ -31,6 +31,12 @@ namespace instr
 namespace istate
 {
 
+/// @copydoc daemon_name
+bool daemon_name(const std::string& name)
+{
+    return !name.empty() && name.size() <= 32 && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos;
+}
+
 /// @copydoc drop_retired_settings
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc)
 {
@@ -149,6 +155,7 @@ Error PstStore::seed_defaults(const std::map<std::string, std::string>& daemon_d
 /// @return The config document, or an error.
 Result<ConfigDocument> PstStore::load_config(const std::string& daemon) const
 {
+    if (!daemon_name(daemon)) return Result<ConfigDocument>::fail(Errc::InvalidArgument, "unknown daemon");
     auto text = read_protected("system/" + daemon + "/config.yaml");
     if (!text.ok()) return Result<ConfigDocument>::fail(text.error);
     // Origins sidecar.
@@ -170,6 +177,7 @@ Result<ConfigDocument> PstStore::load_config(const std::string& daemon) const
 /// @param doc Document to persist.
 Error PstStore::save_config(const std::string& daemon, const ConfigDocument& doc)
 {
+    if (!daemon_name(daemon)) return Error::make(Errc::InvalidArgument, "unknown daemon", "config");
     fs_.mkdirs(path("system/" + daemon));
     Error e = write_protected("system/" + daemon + "/config.yaml", doc.to_yaml());
     if (!e.ok()) return e;

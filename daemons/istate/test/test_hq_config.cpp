@@ -71,6 +71,7 @@ struct ConfigPushTest : ::testing::Test
             if (daemon == "networkd" && m.has_config) network_revision = m.config.revision();
             return true;
         });
+        for (const char* other : {"alarms", "telemetry", "networkd"}) core->config_service().set_schema(other, *load_schema_text(R"({"type":"object"})"));
         core->config_service().set_schema("monitord", *load_schema_text(R"({"type":"object","additionalProperties":false,"properties":{"interval":{"type":"number","minimum":1},"level":{"type":"string"}}})"));
         config = std::make_unique<HqConfig>(
             *core, [this] { return trust; },

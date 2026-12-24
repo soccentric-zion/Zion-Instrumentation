@@ -92,6 +92,42 @@ TEST(ConfigService, HqPushCannotOverwriteLocalWithoutForce)
     EXPECT_EQ((*doc).get_int("interval"), 9);
 }
 
+/// @brief A daemon's name is part of a path in /pst, and applications supply it.
+TEST(ConfigService, UnknownDaemonsAreRefused)
+{
+    CfgFixture f;
+    f.fs.write("/pst/webconfig/config.yaml", "owner: other\n");
+    for (const char* name : {"", ".", "../webconfig", "../../etc/x", "networkd/../../webconfig", "a/b", "Networkd", "nosuchdaemon"})
+    {
+        EXPECT_FALSE(f.svc.set(name, "x: 1\n", Origin::App, false).ok) << name;
+        EXPECT_FALSE(f.svc.get(name).ok()) << name;
+    }
+    EXPECT_EQ(*f.fs.read("/pst/webconfig/config.yaml"), "owner: other\n");
+}
+
+/// @brief A change to a document that cannot be read must not silently replace all of it.
+TEST(ConfigService, DamagedDocumentIsNotOverwrittenByAChange)
+{
+    CfgFixture f;
+    ASSERT_TRUE(f.svc.set("networkd", "mode: static\n", Origin::Local, false).ok);
+    const std::string cfg = "/pst/system/networkd/config.yaml";
+    f.fs.write(cfg, "torn");
+    f.fs.write(cfg + ".bak", "torn");
+    auto r = f.svc.set("networkd", "interval: 9\n", Origin::Local, false);
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.error.find("damaged"), std::string::npos) << r.error;
+    bool stored = false;
+    auto p = f.svc.push({{"networkd", "interval: 8\n"}}, [&](const std::map<std::string, ConfigDocument>&) {
+        stored = true;
+        return Error::none();
+    });
+    EXPECT_EQ(p.outcome, ConfigService::PushResult::Outcome::Invalid);
+    EXPECT_FALSE(stored);
+    EXPECT_EQ(*f.fs.read(cfg), "torn");
+    EXPECT_TRUE(f.svc.set("networkd", "interval: 9\n", Origin::Local, true).ok); // on purpose
+    EXPECT_TRUE(f.svc.get("networkd").ok());
+}
+
 /// @brief The drift report shows the effective config with per-key origins.
 TEST(ConfigService, DriftReportShowsEffectiveConfigAndOrigins)
 {
