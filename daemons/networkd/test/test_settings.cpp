@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 
 #include "instr/common/config.h"
+#include "instr/common/signature.h"
 #include "instr/networkd/settings.h"
 
 using namespace instr;
@@ -189,6 +190,14 @@ TEST(NetworkSettings, KnowsWhichChangesCanCutTheConnection)
     EXPECT_TRUE(cuts(base, base + "wireguard: [{name: wg0, addresses: [10.0.0.1/24], peers: []}]\n"));
 }
 
+/// @brief The key derivation matches the test vector of IEEE 802.11i, annex H.4.
+TEST(NetworkSettings, WpaKeyDerivation)
+{
+    auto key = crypto::wpa_psk("IEEE", "password");
+    ASSERT_TRUE(key.ok()) << key.error.str();
+    EXPECT_EQ(*key, "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e");
+}
+
 /// @brief Secrets are hidden, and nothing else is.
 TEST(NetworkSettings, RedactsSecrets)
 {
@@ -231,7 +240,7 @@ TEST(FirewallScoping, NatRulesAreReplacedNotAppended)
 TEST(FirewallScoping, GeneratedFirewallAlwaysAdmitsTheTunnelAndTheWebPage)
 {
     const std::string nft = render_nftables(parse(*json_from_yaml_text("wireguard: [{name: wg0, listen_port: 51820, addresses: [10.9.0.1/24], peers: []}]\nfirewall: {rules: [{action: deny, protocol: tcp}, {action: deny}]}")), false);
-    const size_t deny = nft.find("meta l4proto tcp drop");
+    const size_t deny = nft.find("meta l4proto 6 drop");
     ASSERT_NE(deny, std::string::npos) << nft;
-    for (const char* keep : {"ct state established,related accept", "udp dport 51820 accept", "tcp dport { 80, 8443 } accept", "udp sport 67 udp dport 68 accept", "ipv6-icmp } accept"}) EXPECT_LT(nft.find(keep), deny) << keep;
+    for (const char* keep : {"ct state established,related accept", "udp dport 51820 accept", "tcp dport { 80, 8443 } accept", "udp sport 67 udp dport 68 accept", "meta l4proto { 1, 58 } accept"}) EXPECT_LT(nft.find(keep), deny) << keep;
 }

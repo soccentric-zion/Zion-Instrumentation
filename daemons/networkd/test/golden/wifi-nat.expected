@@ -72,14 +72,14 @@ table inet zion {
     iifname "lo" accept
     ct state established,related accept
     ct state invalid drop
-    meta l4proto { icmp, ipv6-icmp } accept
+    meta l4proto { 1, 58 } accept
     udp sport 67 udp dport 68 accept
     udp sport 547 udp dport 546 accept
     tcp dport { 80, 8443 } accept
     iifname "wlan1" udp dport 67 accept
     iifname "end0" ip saddr 10.0.0.0/8 tcp dport { 502,5000-5010 } accept
     ip6 saddr 2001:db8::/32 tcp dport { 22 } drop
-    meta l4proto udp accept
+    meta l4proto 17 accept
   }
   chain forward {
     type filter hook forward priority filter; policy drop;
@@ -108,7 +108,8 @@ network={
 	ssid=48616c6c6520223322
 	key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE
 	ieee80211w=1
-	psk="p"a#s s\w0rd"
+	psk=5735bc71a7efc3fb46c45f69ebbb37f5f051e4d16bb289f3b489ba327dd45a38
+	sae_password=702261237320735c77307264
 	priority=5
 }
 
@@ -117,6 +118,13 @@ network={
 	scan_ssid=1
 	key_mgmt=WPA-PSK WPA-PSK-SHA256
 	psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+}
+
+network={
+	ssid=706c61696e
+	key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE
+	ieee80211w=1
+	psk="with # and 'x' \"
 }
 
 network={

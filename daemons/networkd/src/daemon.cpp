@@ -410,7 +410,10 @@ NetworkdSpoke::NetworkdSpoke(NetworkdCore* core, Logger* log, const CommandTable
 /// @param schema Schema every config delivery must satisfy.
 void NetworkdSpoke::set_schema(JValue schema)
 {
-    config_sink_ = std::make_unique<ConfigSink>("networkd", std::move(schema), [this](const ConfigDocument& doc) { return core_->apply_config(doc); });
+    // No automatic way back here: a bad document is refused before anything is
+    // applied, and istate undoes a change that failed (§7.2). A time server that
+    // cannot be set must not take a new SSH key with it.
+    config_sink_ = std::make_unique<ConfigSink>("networkd", std::move(schema), [this](const ConfigDocument& doc) { return core_->apply_config(doc); }, /*restore=*/false);
     channel_->set_config_handler([this](const common::ConfigDelivery& delivery) { return config_sink_->deliver(delivery.yaml(), delivery.revision()); });
 }
 

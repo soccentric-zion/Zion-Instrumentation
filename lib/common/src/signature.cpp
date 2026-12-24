@@ -92,6 +92,20 @@ Error verify_ed25519(const std::string& public_key, const std::string& message, 
 #endif
 }
 
+/// @copydoc wpa_psk
+Result<std::string> wpa_psk(const std::string& ssid, const std::string& passphrase)
+{
+#ifndef INSTR_HAVE_OPENSSL
+    (void)ssid;
+    (void)passphrase;
+    return Result<std::string>::fail(Errc::NotSupported, "no key derivation compiled in", "wpa");
+#else
+    unsigned char key[32];
+    if (PKCS5_PBKDF2_HMAC_SHA1(passphrase.data(), int(passphrase.size()), reinterpret_cast<const unsigned char*>(ssid.data()), int(ssid.size()), 4096, sizeof(key), key) != 1) return Result<std::string>::fail(Errc::Internal, "key derivation failed", "wpa");
+    return Result<std::string>::good(hex_encode(std::string(reinterpret_cast<const char*>(key), sizeof(key))));
+#endif
+}
+
 /// @brief Convenience overload accepting a base64 key and signature (the wire form).
 /// @param public_key_b64 Base64-encoded 32-byte public key.
 /// @param message The exact bytes that were signed.

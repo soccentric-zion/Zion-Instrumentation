@@ -446,9 +446,9 @@ void SystemApplier::apply_ssh(const Files& wanted, bool ssh_open)
 /// @brief Time servers and time zone.
 void SystemApplier::apply_time(const Settings& s, const Files& wanted)
 {
-    // A chronyd that is not running reads the directory when it starts.
-    const bool changed = !sync(std::string(kZionNetDir) + "/chrony", "", ".sources", wanted).empty();
-    if ((changed || (unsure_ && !s.ntp_servers.empty())) && runner_.run({"systemctl", "is-active", "--quiet", kChronyUnit}).rc == 0) command({"chronyc", "reload", "sources"});
+    // The command socket of chronyd is for root, so `chronyc reload sources` is
+    // left to the reload of its unit. A chronyd that is not running reads the file at its start.
+    if (!sync(std::string(kZionNetDir) + "/chrony", "", ".sources", wanted).empty()) command({"systemctl", "--no-ask-password", "--no-block", "try-reload-or-restart", kChronyUnit});
 
     if (s.timezone.empty()) return;
     char buf[512];

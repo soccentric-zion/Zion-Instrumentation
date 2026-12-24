@@ -34,6 +34,7 @@
 #include <sstream>
 
 #include "instr/common/crypto.h"
+#include "instr/common/signature.h"
 
 namespace instr
 {
@@ -762,6 +763,14 @@ std::string wpa_supplicant_conf(const Settings& s)
         if (n.hidden) o << "\tscan_ssid=1\n";
         if (n.security == "open") { o << "\tkey_mgmt=NONE\n"; }
         else if (n.psk.size() == 64) { o << "\tkey_mgmt=WPA-PSK WPA-PSK-SHA256\n\tpsk=" << n.psk << "\n"; }
+        else if (n.psk.find('"') != std::string::npos)
+        {
+            // wpa_supplicant cannot read a quote in `psk`, so give it the derived key, and for SAE the passphrase in hex.
+            auto key = crypto::wpa_psk(n.ssid, n.psk);
+            o << "\tkey_mgmt=" << (key.ok() ? "WPA-PSK WPA-PSK-SHA256 " : "") << "SAE\n\tieee80211w=1\n";
+            if (key.ok()) o << "\tpsk=" << *key << "\n";
+            o << "\tsae_password=" << crypto::hex_encode(n.psk) << "\n";
+        }
         else { o << "\tkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\n\tieee80211w=1\n\tpsk=\"" << n.psk << "\"\n"; }
         if (n.priority) o << "\tpriority=" << n.priority << "\n";
         o << "}\n";
@@ -845,7 +854,9 @@ std::string render_nftables(const Settings& s, bool ssh_open)
     {
         o << "  chain input {\n    type filter hook input priority filter; policy drop;\n";
         o << "    iifname \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n";
-        o << "    meta l4proto { icmp, ipv6-icmp } accept\n";
+        // Protocols by number: nft looks names up in /etc/protocols, which an
+        // image may not have. 1 is ICMP, 58 ICMPv6.
+        o << "    meta l4proto { 1, 58 } accept\n";
         o << "    udp sport 67 udp dport 68 accept\n    udp sport 547 udp dport 546 accept\n";
         o << "    tcp dport { 80, 8443 } accept\n";
         for (const auto& t : s.wireguard)
@@ -859,7 +870,7 @@ std::string render_nftables(const Settings& s, bool ssh_open)
             if (!r.ports.empty())
                 o << r.protocol << " dport { " << r.ports << " } ";
             else if (r.protocol != "any")
-                o << "meta l4proto " << r.protocol << " ";
+                o << "meta l4proto " << (r.protocol == "tcp" ? 6 : 17) << " ";
             o << (r.action == "allow" ? "accept" : "drop") << "\n";
         }
         if (ssh_open) o << "    tcp dport 22 accept\n";

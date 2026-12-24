@@ -61,7 +61,8 @@ class ConfigSink
     /// @param daemon Daemon name (used in diagnostics).
     /// @param schema JSON Schema deliveries must satisfy.
     /// @param apply Callback applying an accepted document to the domain.
-    ConfigSink(std::string daemon, JValue schema, Apply apply) : daemon_(std::move(daemon)), schema_(std::move(schema)), apply_(std::move(apply))
+    /// @param restore False when @p apply leaves nothing half done, or a failure is better kept than undone.
+    ConfigSink(std::string daemon, JValue schema, Apply apply, bool restore = true) : daemon_(std::move(daemon)), schema_(std::move(schema)), apply_(std::move(apply)), restore_(restore)
     {
     }
 
@@ -85,7 +86,7 @@ class ConfigSink
                 // The daemon refused the values themselves (out of range, mutually
                 // inconsistent). Re-apply what we had so the daemon is never left
                 // running on a half-written document.
-                if (revision_ > 0) (void)apply_(current_);
+                if (restore_ && revision_ > 0) (void)apply_(current_);
                 return e.str();
             }
         }
@@ -127,6 +128,7 @@ class ConfigSink
     std::string daemon_; ///< Owning daemon name for diagnostics.
     JValue schema_; ///< Schema every delivery is validated against.
     Apply apply_; ///< Domain-apply callback; a non-ok result rejects the delivery.
+    bool restore_ = true;                 ///< Apply the previous document again after a failure.
     ConfigDocument current_; ///< Last accepted document (rolled back to on rejection).
     uint64_t revision_ = 0; ///< Revision of the last accepted delivery.
 };

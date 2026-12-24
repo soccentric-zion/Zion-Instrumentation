@@ -9,6 +9,7 @@ wifi:
     networks:
       - {ssid: "Halle \"3\"", security: wpa, psk: "p\"a#s s\\w0rd", priority: 5}
       - {ssid: "007", security: wpa, psk: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hidden: true}
+      - {ssid: plain, security: wpa, psk: "with # and 'x' \\"}
       - {ssid: guest, security: open}
   access_point:
     enabled: true

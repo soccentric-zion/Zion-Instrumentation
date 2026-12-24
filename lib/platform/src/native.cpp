@@ -27,6 +27,9 @@
 #include "instr/common/process.h"
 
 #include <dirent.h>
+#include <ifaddrs.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <fcntl.h>
 #include <linux/can.h>
 #include <linux/can/raw.h>
@@ -429,21 +432,34 @@ std::vector<IfaceInfo> NativePlatform::interfaces()
     std::vector<IfaceInfo> out;
     for (const auto& name : list_dir("/sys/class/net"))
     {
+        auto mac = read_file("/sys/class/net/" + name + "/address");
+        if (!mac.ok()) continue; // bonding_masters is a file, not an interface
         IfaceInfo i;
         i.name = name;
+        i.mac = *mac;
+        while (!i.mac.empty() && (i.mac.back() == '\n' || i.mac.back() == ' ')) i.mac.pop_back();
         auto operstate = read_file("/sys/class/net/" + name + "/operstate");
         if (operstate.ok())
         {
             i.up = operstate->find("up") != std::string::npos;
             i.link = operstate->find("up") != std::string::npos;
         }
-        auto mac = read_file("/sys/class/net/" + name + "/address");
-        if (mac.ok())
-        {
-            i.mac = *mac;
-            while (!i.mac.empty() && (i.mac.back() == '\n' || i.mac.back() == ' ')) i.mac.pop_back();
-        }
         out.push_back(i);
+    }
+    // The kernel answers for this machine only, not for a relocated root.
+    struct ifaddrs* list = nullptr;
+    if ((sysroot_.empty() || sysroot_ == "/") && ::getifaddrs(&list) == 0)
+    {
+        for (const struct ifaddrs* a = list; a; a = a->ifa_next)
+        {
+            if (!a->ifa_addr || (a->ifa_addr->sa_family != AF_INET && a->ifa_addr->sa_family != AF_INET6)) continue;
+            char host[NI_MAXHOST];
+            const socklen_t len = a->ifa_addr->sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+            if (::getnameinfo(a->ifa_addr, len, host, sizeof(host), nullptr, 0, NI_NUMERICHOST) != 0) continue;
+            for (auto& i : out)
+                if (i.name == a->ifa_name) i.addrs.push_back(std::string(host).substr(0, std::strcspn(host, "%")));
+        }
+        ::freeifaddrs(list);
     }
     return out;
 }

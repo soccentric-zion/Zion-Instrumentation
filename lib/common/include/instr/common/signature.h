@@ -70,6 +70,12 @@ Error verify_ed25519(const std::string& public_key, const std::string& message, 
 /// is refused.
 bool signature_verification_available();
 
+/// @brief Pre-shared key of a WPA2 network, as wpa_supplicant derives it from the passphrase.
+/// @param ssid Network name.
+/// @param passphrase Passphrase.
+/// @return 64 hexadecimal digits; NotSupported without a backend.
+Result<std::string> wpa_psk(const std::string& ssid, const std::string& passphrase);
+
 /// @brief Convenience overload accepting a base64 key and signature (the wire form).
 /// @param public_key_b64 Base64-encoded 32-byte public key.
 /// @param message The exact bytes that were signed.

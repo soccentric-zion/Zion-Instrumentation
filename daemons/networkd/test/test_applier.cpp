@@ -87,11 +87,6 @@ class Device : public ::testing::Test, public CommandRunner
             out.rc = ssh_active ? 0 : 3;
             return out;
         }
-        if (line == "systemctl is-active --quiet chronyd.service")
-        {
-            out.rc = 0;
-            return out;
-        }
         log.push_back(line);
         out.rc = fail(line);
         if (out.rc) return out;
@@ -259,7 +254,7 @@ TEST_F(Device, RefusedFirewallKeepsTheOldOneAndTheRestGoesOn)
     EXPECT_EQ(commands().find("nft -f"), std::string::npos);
     EXPECT_EQ(slurp(root + "/run/zion-net/nftables.nft"), before);
     EXPECT_NE(commands().find("networkctl reload"), std::string::npos);
-    EXPECT_NE(commands().find("chronyc reload sources"), std::string::npos);
+    EXPECT_NE(commands().find("try-reload-or-restart chronyd.service"), std::string::npos);
     // And it is tried again next time.
     fail = [](const std::string&) { return 0; };
     EXPECT_EQ(apply("interfaces: [{name: end0, type: ethernet, metric: 7}]\nfirewall: {rules: [{action: deny}]}\n"), std::vector<std::string>{});
