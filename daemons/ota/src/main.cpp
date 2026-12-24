@@ -1,5 +1,5 @@
 // ============================================================================
-//  Arches Instrumentation
+//  Zion Instrumentation
 //
 //  Copyright (C) 2026 SOCCENTRIC
 //  Author: Sandesh Ghimire (sandesh@soccentric)
@@ -41,7 +41,7 @@ int main(int argc, char** argv)
     auto args = instr::parse_daemon_args(argc, argv, "ota");
     if (args.help)
     {
-        std::printf("ota — client of the Zion OTA agent (Arches Instrumentation)\n"
+        std::printf("ota — client of the Zion OTA agent (Zion Instrumentation)\n"
                     "usage: ota [--socket PATH] [--hub PATH] [--root PATH]\n"
                     "       [--help]\n");
         return 0;

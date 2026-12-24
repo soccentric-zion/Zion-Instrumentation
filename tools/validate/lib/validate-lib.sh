@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # ---------------------------------------------------------------------------
-# Arches per-repo validation library
+# Zion per-repo validation library
 #
 # Sourced by <repo>/.claude/validate.sh. Implements the same three-way exit
 # contract the Loop Engine's tools/ layer uses, so QA can consume a repo-level
@@ -24,7 +24,7 @@
 # See .claude/agents/qa.md ("GATE-BLOCKED") and loop/tools/preflight.sh, which
 # runs before the Executor so this case is caught in seconds rather than after
 # an hour of work. It went wrong once: 20260728-dashboard-live-run-monitor
-# try-1 recorded Arches-Server's 77 (clang-tidy, clang-format absent) as a
+# try-1 recorded Zion-Server's 77 (clang-tidy, clang-format absent) as a
 # BLOCKED, and the loop closed green with nothing built.
 #
 # HUMAN-OWNED. The Loop Engine may run these scripts. It may never edit them.
@@ -45,11 +45,11 @@ _lines=()
 
 # Longest single check, in seconds. A build that hangs is a FAIL, not a BLOCKED —
 # it consumed the resources and produced no result (see .claude/agents/qa.md).
-: "${ARCHES_VALIDATE_TIMEOUT:=900}"
+: "${ZION_VALIDATE_TIMEOUT:=900}"
 
 # When 1, a run whose checks all passed except for blocked ones exits 0 instead
 # of 77. Off by default: a partial run must not read as a clean pass.
-: "${ARCHES_VALIDATE_ALLOW_PARTIAL:=0}"
+: "${ZION_VALIDATE_ALLOW_PARTIAL:=0}"
 
 _repo_root() { cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd; }
 
@@ -92,7 +92,7 @@ check() {
     return 0
   fi
 
-  out="$(cd "$(_repo_root)" && timeout "$ARCHES_VALIDATE_TIMEOUT" bash -c "$cmd" 2>&1)"
+  out="$(cd "$(_repo_root)" && timeout "$ZION_VALIDATE_TIMEOUT" bash -c "$cmd" 2>&1)"
   rc=$?
 
   if [ "$rc" -eq 0 ]; then
@@ -107,7 +107,7 @@ check() {
     # virtualenv that was never created.
     _record BLOCKED "$name" "\`$cmd\`, exit 127 (command not found): $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
   elif [ "$rc" -eq 124 ]; then
-    _record FAIL "$name" "\`$cmd\` timed out after ${ARCHES_VALIDATE_TIMEOUT}s"
+    _record FAIL "$name" "\`$cmd\` timed out after ${ZION_VALIDATE_TIMEOUT}s"
     _lines+=("$(printf '%s' "$out" | tail -n 15 | sed 's/^/        /')")
   else
     _record FAIL "$name" "\`$cmd\`, exit $rc:"
@@ -162,12 +162,12 @@ report() {
     echo "Result: FAIL"
     return "$EXIT_FAIL"
   fi
-  if [ "$_n_blocked" -gt 0 ] && [ "$ARCHES_VALIDATE_ALLOW_PARTIAL" != "1" ]; then
+  if [ "$_n_blocked" -gt 0 ] && [ "$ZION_VALIDATE_ALLOW_PARTIAL" != "1" ]; then
     echo "Result: GATE-BLOCKED (77) — ${_n_blocked} check(s) never ran, so this"
     echo "        repo's baseline is UNVERIFIED. This is a host-provisioning"
     echo "        failure, not a hardware BLOCKED: it must not close a loop."
     echo "        Install the missing tooling above, or re-run with"
-    echo "        ARCHES_VALIDATE_ALLOW_PARTIAL=1 to accept a partial run"
+    echo "        ZION_VALIDATE_ALLOW_PARTIAL=1 to accept a partial run"
     echo "        knowingly. Never treated as a pass."
     return "$EXIT_BLOCKED"
   fi

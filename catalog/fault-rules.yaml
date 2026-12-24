@@ -1,4 +1,4 @@
-# Arches Instrumentation — default fault rule set (REQ §7.5).
+# Zion Instrumentation — default fault rule set (REQ §7.5).
 # Rule sets are data: a new signature ships as configuration, not a release.
 # Each rule: symbolic name, regex signature, X.733 classification, severity,
 # fault id (fault domain, same 32-bit scheme as alarms), dedup key template

@@ -6,7 +6,7 @@
 // job fails the build rather than being skipped — a green pipeline must mean
 // the checks ran, not that they were unavailable.
 pipeline {
-  agent { docker { image 'arches/instrumentation-build:latest' } }
+  agent { docker { image 'zion/instrumentation-build:latest' } }
   options {
     timestamps()
     timeout(time: 60, unit: 'MINUTES')

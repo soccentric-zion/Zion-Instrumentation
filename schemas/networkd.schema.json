@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://arches.soccentric.com/schemas/networkd.schema.json",
+  "$id": "https://zion.soccentric.com/schemas/networkd.schema.json",
   "title": "networkd configuration (REQ §7.2)",
   "description": "Network and host settings. docs/network-config.md explains the document and the rules that cross fields.",
   "type": "object",

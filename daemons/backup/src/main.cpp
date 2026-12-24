@@ -1,5 +1,5 @@
 // ============================================================================
-//  Arches Instrumentation
+//  Zion Instrumentation
 //
 //  Copyright (C) 2026 SOCCENTRIC
 //  Author: Sandesh Ghimire (sandesh@soccentric)
@@ -44,7 +44,7 @@ int main(int argc, char** argv)
     auto args = instr::parse_daemon_args(argc, argv, "backup");
     if (args.help)
     {
-        std::printf("backup — encrypted backups of the configuration, restore (Arches Instrumentation)\n"
+        std::printf("backup — encrypted backups of the configuration, restore (Zion Instrumentation)\n"
                     "usage: backup [--socket PATH] [--hub PATH] [--root PATH]\n"
                     "       [--help]\n");
         return 0;

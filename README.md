@@ -1,9 +1,8 @@
-# Arches Instrumentation
+# Zion Instrumentation
 
-Complete C++17 on-device software management and observability suite for a
-fleet of embedded Linux devices across nine hardware targets (NVIDIA Jetson,
-AMD Xilinx Zynq, NXP i.MX, TI Sitara, Intel/AMD x86, Raspberry Pi and three
-further targets), plus its Yocto integration and test suite.
+Complete C++17 on-device software management and observability suite for the
+Zion platform on AMD Zynq UltraScale+ (Kria KV260 and KR260), plus its Yocto
+integration and test suite. Descriptors for other boards are included.
 
 **Ten daemons, one external face.** `istate` is the hub: system state,
 provisioning, persistent configuration, orchestration, and the only process

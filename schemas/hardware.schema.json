@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://arches.soccentric.com/schemas/hardware.schema.json",
+  "$id": "https://zion.soccentric.com/schemas/hardware.schema.json",
   "title": "hardware configuration (REQ \u00a77.4)",
   "description": "Validated at load; a typo is a loud rejection, never a silent behavioural change (REQ \u00a79).",
   "type": "object",

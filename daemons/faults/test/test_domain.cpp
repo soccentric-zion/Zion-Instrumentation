@@ -1,5 +1,5 @@
 // ============================================================================
-//  Arches Instrumentation
+//  Zion Instrumentation
 //
 //  Copyright (C) 2026 SOCCENTRIC
 //  Author: Sandesh Ghimire (sandesh@soccentric)
@@ -244,6 +244,6 @@ TEST(FaultRulesFixture, OrdinaryBootLinesRaiseNothing)
     FaultProcessor proc(*rules);
     // Healthy boot chatter must stay quiet: a rule set that fires on normal
     // lines is worse than no rule set, because the noise hides real faults.
-    auto found = proc.feed({"6,0,0,-;Linux version 5.15.148-tegra (buildd@arches) #1 SMP", "6,42,120000,-;Machine model: NVIDIA Jetson Orin Nano", "6,800,3000000,-;systemd[1]: Reached target Multi-User System.", "6,101,340000,-;mmc0: new HS400 MMC card at address 0001"}, 2'000'000'000ull, false);
+    auto found = proc.feed({"6,0,0,-;Linux version 5.15.148-tegra (buildd@builder) #1 SMP", "6,42,120000,-;Machine model: NVIDIA Jetson Orin Nano", "6,800,3000000,-;systemd[1]: Reached target Multi-User System.", "6,101,340000,-;mmc0: new HS400 MMC card at address 0001"}, 2'000'000'000ull, false);
     EXPECT_TRUE(found.empty()) << "the default rule set fires on healthy boot output";
 }

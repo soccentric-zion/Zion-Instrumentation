@@ -1,4 +1,4 @@
-# Arches Instrumentation — top-level developer entry point (REQ §14).
+# Zion Instrumentation — top-level developer entry point (REQ §14).
 #
 # Builds in Docker by default (BUILD_IN_DOCKER=0 for host-native): a C++17 toolchain + CMake + protoc/grpc on the host is
 # everything this repo needs to build and test. Binaries land in
@@ -29,7 +29,7 @@ endif
 .PHONY: setup docker-image docker-install help build test test-network check-format format tidy clean
 
 help:
-	@echo 'Arches Instrumentation — make targets (host-native, PRESET=$(PRESET)):'
+	@echo 'Zion Instrumentation — make targets (host-native, PRESET=$(PRESET)):'
 	@echo '  make build         default: host-native build -> $(BUILD_DIR)/'
 	@echo '  make test          run the test suite (ctest) natively'
 	@echo '  make test-network  apply settings to a real systemd-networkd and nftables in a container'

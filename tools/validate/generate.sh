@@ -11,7 +11,7 @@
 # installs the shared library, hook and slash command into .claude/.
 #
 # The loop's *own* verification is the opposite: generated per loop, from the
-# test cases the loop file describes. See Arches-Loop-Orchestration-Spec-v2.md
+# test cases the loop file describes. See Zion-Loop-Orchestration-Spec-v2.md
 # §7.4 and §7.5.
 #
 # What it writes into .claude/:

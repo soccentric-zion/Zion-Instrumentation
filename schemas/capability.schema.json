@@ -1,5 +1,5 @@
 {
-  "$id": "https://arches.example/schemas/capability.schema.json",
+  "$id": "https://zion.soccentric.com/schemas/capability.schema.json",
   "title": "Capability manifest (REQ §5.1): honest reporting of what exists",
   "type": "object",
   "required": ["board", "capabilities"],

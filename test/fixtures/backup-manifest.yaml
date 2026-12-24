@@ -3,7 +3,7 @@
 hardware_revision: rev-c
 schema_version: "1"
 firmware_version: 1.0.0
-device_serial: ARC-ORIN-0001A7F3
+device_serial: ZION-K26-0001A7F3
 created_unix_s: 1771070000
 paths:
   - /pst/system
