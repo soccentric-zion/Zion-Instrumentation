@@ -52,7 +52,7 @@ class LogCore
     /// @param fs Storage backend.
     /// @param base_dir Base directory (store, bundles and crash dirs derive from it).
     /// @param ts Clock for line timestamps.
-    LogCore(IFileSystem& fs, const std::string& base_dir, TimeSource& ts) : store_(fs, base_dir), bundles_(fs, base_dir + "-bundles"), forensics_(fs, base_dir + "-crash"), ts_(ts)
+    LogCore(IFileSystem& fs, const std::string& base_dir, TimeSource& ts) : store_(fs, base_dir), bundles_(fs, base_dir + "/bundles"), forensics_(fs, base_dir + "/crash"), ts_(ts)
     {
         bundles_.set_log_base_dir(base_dir);
     }

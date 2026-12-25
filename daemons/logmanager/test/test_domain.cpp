@@ -22,6 +22,8 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 
 #include <gtest/gtest.h>
 
@@ -477,4 +479,29 @@ TEST(LogCollect, CollectedLinesReachTheLiveTailFanout)
     c.poll();
     ASSERT_EQ(seen.size(), 1u);
     EXPECT_EQ(seen[0].source, "app");
+}
+
+/// @brief On a real disk, with nothing but the log directory: the unit may write nowhere else.
+TEST(LogCore, BundlesAndCrashesStayInTheLogDirectory)
+{
+    char tmpl[] = "/tmp/instr-logs-XXXXXX";
+    const std::string root = ::mkdtemp(tmpl);
+    NativeFileSystem fs;
+    ManualTimeSource ts;
+    const std::string base = root + "/logs";
+    ASSERT_TRUE(fs.mkdirs(base).ok());
+    LogCore core(fs, base, ts);
+    SourceSpec s;
+    s.name = "app";
+    s.level = "INFO";
+    core.store().configure({s});
+    ASSERT_TRUE(core.store().append("app", line(1, "ERROR", "monitord died")).ok());
+    const auto table = build_log_table(&core);
+    const auto bundle = table.dispatch("bundle-create", "{}");
+    EXPECT_TRUE(bundle.ok) << bundle.error_message;
+    EXPECT_EQ(core.bundles().list().size(), 1u);
+    const auto crash = table.dispatch("crash-report", "{\"daemon\":\"monitord\"}");
+    EXPECT_TRUE(crash.ok) << crash.error_message;
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator()), 1);
+    std::filesystem::remove_all(root);
 }

@@ -347,7 +347,8 @@ Result<BundleMeta> BundleStore::create(LogStore& store, const std::vector<std::s
         (void)crypto::random_bytes(rnd, sizeof(rnd));
         handle = crypto::hex_encode(std::string(reinterpret_cast<char*>(rnd), sizeof(rnd)));
     }
-    Error e = fs_.write(handle_path(handle), archive);
+    Error e = fs_.mkdirs(dir_);
+    if (e.ok()) e = fs_.write(handle_path(handle), archive);
     if (!e.ok()) return Result<BundleMeta>::fail(e);
     BundleMeta m;
     m.handle = handle;
@@ -443,6 +444,7 @@ Result<CrashForensics::Capture> CrashForensics::capture(const std::string& daemo
 {
     Capture c;
     c.daemon = daemon;
+    if (Error e = fs_.mkdirs(dir_); !e.ok()) return Result<Capture>::fail(e);
     // Bounded coredump capture.
     auto dump = fs_.read(coredump_path);
     if (dump.ok())
