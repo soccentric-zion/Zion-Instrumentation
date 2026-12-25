@@ -110,6 +110,11 @@ target_link_libraries(integration_update PRIVATE instr_istate_lib instr_ota_lib)
 target_compile_definitions(integration_update PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 gtest_discover_tests(integration_update)
 
+add_executable(integration_slow_disk integration/slow_disk.cpp)
+target_link_libraries(integration_slow_disk PRIVATE instr_istate_lib instr_ota_lib)
+target_compile_definitions(integration_slow_disk PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+gtest_discover_tests(integration_slow_disk)
+
 add_executable(integration_power_logs integration/power_logs.cpp)
 target_link_libraries(integration_power_logs PRIVATE instr_istate_lib instr_ota_lib)
 target_compile_definitions(integration_power_logs PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")

@@ -30,6 +30,7 @@
 #pragma once
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -181,6 +182,28 @@ class PstStore
     /// @param daemon Daemon whose config to read.
     /// @return The added paths.
     Result<ConfigDocument> load_config(const std::string& daemon) const;
+    /// @brief The same document from memory: what a caller that only looks should use.
+    ///
+    /// It never waits for a write. A change shows once it is on disk. Only a
+    /// document that could not be read so far is looked for on disk.
+    /// @param daemon Daemon whose config to read.
+    /// @return The config document, or an error.
+    Result<ConfigDocument> config(const std::string& daemon) const;
+    /// @brief While one exists, changed documents stay out of config(); then all show at once.
+    ///
+    /// Documents are written by one thread at a time (ConfigService sees to it).
+    class Batch
+    {
+      public:
+        /// @param pst Store that is about to be written.
+        explicit Batch(PstStore& pst);
+        ~Batch();
+        Batch(const Batch&) = delete;
+        Batch& operator=(const Batch&) = delete;
+
+      private:
+        PstStore& pst_;   ///< The store.
+    };
     /// @brief Persist a daemon's configuration atomically with checksum+backup.
     /// @param daemon Daemon whose config to write.
     /// @param doc Document to persist.
@@ -195,6 +218,10 @@ class PstStore
     /// @param data Complete contents to write.
     /// @return ok(), or the write error.
     Error write_protected(const std::string& rel_path, const std::string& data);
+    /// @brief Remove a protected file with its checksum and its copy.
+    /// @param rel_path Protected file to remove; it may be missing.
+    /// @return ok(), or the storage error.
+    Error remove_protected(const std::string& rel_path);
 
     /// @brief Test whether a path exists under the root.
     /// @param rel_path Path to test under the root.
@@ -204,7 +231,7 @@ class PstStore
         return fs_.exists(fs_.join(root_, rel_path));
     }
 
-    /// @brief Current schema version on disk (§6: .schema-version drives migration).
+    /// @brief Current schema version (§6: .schema-version drives migration). Read from disk once.
     /// @return The schema version recorded on disk.
     std::string schema_version() const;
     /// @brief Record a new schema version.
@@ -249,9 +276,19 @@ class PstStore
     }
 
   private:
+    void changing(const std::string& rel_path);
+    void publish();
+
     IFileSystem& fs_;            ///< Storage backend.
     std::string root_;           ///< /pst root.
     BudgetManager& budgets_;     ///< Budget enforcement (not owned).
+
+    mutable std::mutex mem_mu_;                          ///< Guards everything below; never held during a file operation.
+    mutable std::map<std::string, ConfigDocument> docs_; ///< Documents as stored.
+    mutable std::string schema_version_;                 ///< As stored; empty = not read yet.
+    std::set<std::string> dirty_;                        ///< Daemons whose document is being written.
+    int batches_ = 0;                                    ///< Open batches.
+    uint64_t writes_ = 0;                                ///< Changes with every write, so that an older read is not kept.
 };
 
 } // namespace istate

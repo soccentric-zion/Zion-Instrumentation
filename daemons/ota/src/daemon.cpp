@@ -81,14 +81,21 @@ OtaCore::~OtaCore()
     stop();
 }
 
-void OtaCore::save_locked()
+void OtaCore::save()
 {
+    std::lock_guard<std::mutex> one(file_mu_);
+    Saved now; // the newest: a write never undoes a later one
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        now = saved_;
+        unsaved_ = false;
+    }
     JValue o = JValue::object();
-    o.set("package_id", JValue(saved_.package_id));
-    o.set("package_version", JValue(saved_.package_version));
-    o.set("slot", JValue(saved_.slot));
-    o.set("health", JValue(saved_.health));
-    o.set("version", JValue(saved_.version));
+    o.set("package_id", JValue(now.package_id));
+    o.set("package_version", JValue(now.package_version));
+    o.set("slot", JValue(now.slot));
+    o.set("health", JValue(now.health));
+    o.set("version", JValue(now.version));
     Error e = AtomicFile::write(fs_, state_path_, o.dump());
     if (!e.ok()) log_.warning("ota", "cannot save state: " + e.str());
 }
@@ -190,7 +197,7 @@ JValue OtaCore::status()
         auto held = agent_.upload_state(id);
         if (held.ok() && !held->complete)
         {
-            forget_package(id);
+            forget_package(id); // poll() writes it down; an answer does not wait for the disk
             id.clear();
             version.clear();
         }
@@ -301,8 +308,8 @@ Result<JValue> OtaCore::upload(const UploadJob& job, const FetchFn& fetch)
         std::lock_guard<std::mutex> lk(mu_);
         saved_.package_id = why.empty() ? *id : "";
         saved_.package_version = why.empty() ? found->version : "";
-        save_locked();
     }
+    save();
     if (!why.empty()) (void)agent_.discard(*id); // it can never be installed; free the space
 
     JValue o = JValue::object();
@@ -352,8 +359,8 @@ Result<JValue> OtaCore::install(const std::string& package_id, bool unattended)
         // Also for a package staged by someone else: events name its version.
         saved_.package_id = package_id;
         saved_.package_version = found->version;
-        save_locked();
     }
+    save();
     auto id = agent_.start_install(package_id, "");
     if (!id.ok()) return Result<JValue>::fail(id.error);
     ensure_watching();
@@ -377,17 +384,18 @@ Error OtaCore::discard(const std::string& package_id)
 {
     if (uploading_) return Error::make(Errc::Busy, "an upload is in progress", "discard");
     Error e = agent_.discard(package_id);
-    if (e.ok()) forget_package(package_id);
+    if (e.ok() && forget_package(package_id)) save();
     return e;
 }
 
-void OtaCore::forget_package(const std::string& package_id)
+bool OtaCore::forget_package(const std::string& package_id)
 {
     std::lock_guard<std::mutex> lk(mu_);
-    if (saved_.package_id != package_id) return;
+    if (saved_.package_id != package_id) return false;
     saved_.package_id.clear();
     saved_.package_version.clear();
-    save_locked();
+    unsaved_ = true;
+    return true;
 }
 
 void OtaCore::ensure_watching()
@@ -440,6 +448,7 @@ void OtaCore::watch_loop()
 
 void OtaCore::poll()
 {
+    if (unsaved_) save();
     const AgentStatus st = agent_.status();
     const SlotView* run = st.running();
     if (!run) return;
@@ -459,8 +468,8 @@ void OtaCore::poll()
         saved_.slot = run->name;
         saved_.health = run->health;
         saved_.version = run->os_version;
-        save_locked();
     }
+    save();
     if (!ev.stage.empty()) emit(ev);
 }
 
@@ -635,7 +644,10 @@ class HubReader : public PackageReader
 /// @param build_version Build version to advertise.
 OtaSpoke::OtaSpoke(OtaCore* core, Logger* log, const CommandTable* table, const std::string& hub_target, const std::string& build_version) : core_(core), log_(log), table_(table)
 {
-    hub_ = OtaHub::NewStub(grpc::CreateChannel(hub_target, grpc::InsecureChannelCredentials()));
+    // A connection of its own: packages must not hold up commands and answers.
+    grpc::ChannelArguments own;
+    own.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    hub_ = OtaHub::NewStub(grpc::CreateCustomChannel(hub_target, grpc::InsecureChannelCredentials(), own));
     using ChannelT = SpokeChannel<ota::OtaHub, ota::OtaSpokeFrame, ota::OtaHubFrame>;
     ChannelT::Options o;
     o.target = hub_target;
@@ -646,11 +658,13 @@ OtaSpoke::OtaSpoke(OtaCore* core, Logger* log, const CommandTable* table, const 
     uploads_ = std::make_unique<TaskQueue>();
     packages_ = std::make_unique<TaskQueue>();
     commands_ = std::make_unique<TaskQueue>();
+    questions_ = std::make_unique<TaskQueue>();
     channel_->set_hub_handler([this](const ota::OtaHubFrame& hf) {
         if (!hf.has_command() || hf.command().op() == "liveness-ping") return; // the channel answers pings
         const common::Command cmd = hf.command();
         const std::string& op = cmd.op();
-        (op == "upload" ? uploads_ : op == "install" || op == "inspect" ? packages_ : commands_)->post([this, cmd] { run(cmd); });
+        if (op == "status") return ask_status(cmd);
+        (op == "window-check" ? questions_ : op == "upload" ? uploads_ : op == "install" || op == "inspect" ? packages_ : commands_)->post([this, cmd] { run(cmd); });
     });
     core_->set_event_sink([this](const OtaProgressEvent& ev) { send_event(ev); });
     // Until a schema is installed, deliveries still apply — just unvalidated.
@@ -661,6 +675,28 @@ OtaSpoke::OtaSpoke(OtaCore* core, Logger* log, const CommandTable* table, const 
 OtaSpoke::~OtaSpoke()
 {
     stop();
+}
+
+void OtaSpoke::ask_status(const common::Command& cmd)
+{
+    {
+        std::lock_guard<std::mutex> lk(asked_mu_);
+        asked_.push_back(cmd.id());
+        if (asked_.size() > 1) return; // the task posted for the first one answers them all
+    }
+    questions_->post([this, cmd] {
+        std::vector<uint64_t> ids;
+        {
+            std::lock_guard<std::mutex> lk(asked_mu_);
+            ids.swap(asked_);
+        }
+        common::Ack ack = dispatch_to_ack(table_, cmd);
+        for (const uint64_t id : ids)
+        {
+            ack.set_id(id);
+            channel_->send_ack(ack);
+        }
+    });
 }
 
 void OtaSpoke::run(const common::Command& cmd)
@@ -735,6 +771,7 @@ void OtaSpoke::stop()
     uploads_->stop();
     packages_->stop();
     commands_->stop();
+    questions_->stop();
     channel_->stop();
 }
 

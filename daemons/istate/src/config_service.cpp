@@ -56,18 +56,20 @@ void AuditLog::append(const std::string& actor, const std::string& source, const
 /// @brief Persist the audit log atomically.
 Error AuditLog::persist()
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    // One write at a time, each with everything appended by then.
+    std::lock_guard<std::mutex> one(file_mu_);
     std::string text;
-    for (const auto& e : entries_) { text += std::to_string(e.seq) + "\t" + std::to_string(e.wall_unix_s) + "\t" + e.actor + "\t" + e.source + "\t" + e.action + "\t" + e.detail_json + "\n"; }
+    for (const auto& e : entries()) { text += std::to_string(e.seq) + "\t" + std::to_string(e.wall_unix_s) + "\t" + e.actor + "\t" + e.source + "\t" + e.action + "\t" + e.detail_json + "\n"; }
     return AtomicFile::write(fs_, path_, text);
 }
 
 /// @brief Load the audit log from disk.
 Error AuditLog::load()
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> one(file_mu_);
     auto txt = fs_.read(path_);
     if (!txt.ok()) return Error::none();
+    std::lock_guard<std::mutex> lk(mu_);
     entries_.clear();
     size_t pos = 0;
     while (pos < txt->size())
@@ -130,8 +132,7 @@ ConfigDocument without_secrets(const ConfigDocument& doc)
 /// @return The effective config, or an error.
 Result<ConfigDocument> ConfigService::get(const std::string& daemon) const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return pst_.load_config(daemon);
+    return pst_.config(daemon);
 }
 
 /// @brief Render the drift report (effective vs delivered) as JSON.
@@ -232,7 +233,7 @@ Result<ConfigDocument> ConfigService::merge(const std::string& daemon, const std
 /// @return Rejected paths and error text.
 ConfigService::SetResult ConfigService::set(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     auto current = pst_.load_config(daemon);
     const ConfigDocument* before = current.ok() ? &*current : nullptr;
     SetResult res;
@@ -252,7 +253,7 @@ ConfigService::PushResult ConfigService::push(const std::map<std::string, std::s
 {
     using Outcome = PushResult::Outcome;
     PushResult res;
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     const auto end = [&](Outcome o, const std::string& why) {
         res.outcome = o;
         res.error = why;

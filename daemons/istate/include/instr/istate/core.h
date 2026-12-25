@@ -499,6 +499,7 @@ class IstateCore
     std::mutex alarm_mu_;              ///< Guards held_alarms_, and keeps raise and clear in order.
     std::map<uint32_t, std::optional<std::string>> held_alarms_;   ///< What the Alarms daemon missed: the text to raise with, or none to clear.
     std::atomic<bool> observed_clean_shutdown_{false};   ///< Result of the marker check at boot.
+    std::atomic<uint32_t> boot_count_{1}; ///< Read once at boot(): it cannot change after that.
     std::mutex relay_fn_mu_;           ///< Guards relay_fn_: the servers install it when spokes may already be connected.
     std::shared_ptr<const RelayFn> relay_fn_;   ///< Hub-message relay into spoke sessions.
     std::function<std::map<std::string, std::string>()> default_provider_;   ///< Image defaults provider.

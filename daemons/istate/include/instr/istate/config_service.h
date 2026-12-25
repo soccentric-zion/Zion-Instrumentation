@@ -92,8 +92,9 @@ class AuditLog
 
   private:
     IFileSystem& fs_;                 ///< Storage backend.
-    mutable std::mutex mu_;           ///< Guards everything below: hub and console threads append.
     std::string path_;                ///< Audit file path.
+    std::mutex file_mu_;              ///< One write of the file at a time; taken before mu_.
+    mutable std::mutex mu_;           ///< Guards everything below: hub and console threads append. Never held during a file operation.
     size_t max_entries_;              ///< Entry bound (oldest dropped).
     std::deque<AuditEntry> entries_;   ///< Retained entries.
     uint64_t next_seq_ = 1;           ///< Next entry sequence.
@@ -120,14 +121,23 @@ class ConfigService
     /// @param schema JSON Schema for its config.
     void set_schema(const std::string& daemon, const JValue& schema)
     {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::lock_guard<std::mutex> lk(write_mu_);
         schemas_[daemon] = schema;
     }
 
-    /// @brief Get the effective config of a daemon.
+    /// @brief Get the effective config of a daemon. Answers from memory, also while a change is being stored.
     /// @param daemon Daemon to read.
     /// @return The effective config, or an error.
     Result<ConfigDocument> get(const std::string& daemon) const;
+    /// @brief A document and the pending change it contains.
+    struct Delivery
+    {
+        Result<ConfigDocument> doc;   ///< The document.
+        std::string change_id;        ///< Empty when no change of this daemon waits.
+    };
+    /// @brief Get both as they belong together; waits for a change that is being stored.
+    /// @param daemon Daemon to deliver to.
+    Delivery for_delivery(const std::string& daemon) const;
     /// @brief Drift report: actual effective config so HQ can compare against intent.
     /// @param daemon Daemon to report on.
     /// @return The drift report as JSON.
@@ -158,7 +168,7 @@ class ConfigService
     /// @param v The rules.
     void set_validator(const std::string& daemon, Validator v)
     {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::lock_guard<std::mutex> lk(write_mu_);
         validators_[daemon] = std::move(v);
     }
 
@@ -261,12 +271,12 @@ class ConfigService
     Trial trial() const;
     /// @}
 
-    /// @brief Work on the stored documents while nothing else reads or changes one.
+    /// @brief Work on the stored documents while nothing else changes one.
     /// @param f The work; must not call this service.
     /// @return What f returned.
     template <class F> auto exclusive(F&& f) const
     {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::lock_guard<std::mutex> lk(write_mu_);
         return f();
     }
 
@@ -289,8 +299,13 @@ class ConfigService
     ChangeEvent undo(const std::string& reason);
     Result<ConfigDocument> merge(const std::string& daemon, const std::string& yaml_text, Origin origin, bool force, const ConfigDocument* current, std::vector<std::string>* rejected) const;
     Error forget();
+    void set_pending(const Pending& next);
 
-    mutable std::mutex mu_;                ///< Guards the documents and everything below.
+    // Whatever changes a document or a member below holds write_mu_, also while
+    // it waits for the disk. What readers ask for changes with mu_ held as well,
+    // and mu_ is never held during a file operation, so readers take only that.
+    mutable std::mutex write_mu_;          ///< One change at a time.
+    mutable std::mutex mu_;                ///< Guards pending_, undone_ and clock_ for readers; taken after write_mu_.
     PstStore& pst_;                       ///< /pst store (not owned).
     IFileSystem& fs_;                      ///< Storage backend.
     std::map<std::string, Validator> validators_;    ///< Cross-field rules per daemon.

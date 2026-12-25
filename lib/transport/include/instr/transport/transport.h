@@ -568,12 +568,49 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
                 }
             }
         });
+        // What a spoke reports goes to the disk, its answers do not. Answers and
+        // pongs are taken here, so that nobody who asked something waits until an
+        // event before it is stored; the rest is handled in order on its own thread.
+        std::mutex in_mu;
+        std::condition_variable in_cv;
+        std::deque<GenericSpokeMsg> in;
+        bool in_end = false;
+        std::thread worker([&] {
+            std::unique_lock<std::mutex> lk(in_mu);
+            while (true)
+            {
+                in_cv.wait(lk, [&] { return in_end || !in.empty(); });
+                if (in.empty()) return; // at the end, but only once all is handled
+                const GenericSpokeMsg m = std::move(in.front());
+                in.pop_front();
+                lk.unlock();
+                in_cv.notify_all();
+                if (ingest_) ingest_(m);
+                lk.lock();
+            }
+        });
         SpokeFrame sf;
         while (open.load() && stream->Read(&sf))
         {
-            if (ingest_) ingest_(to_generic(sf));
+            GenericSpokeMsg m = to_generic(sf);
+            if (m.type == "ack" || m.type == "pong")
+            {
+                if (ingest_) ingest_(m);
+                continue;
+            }
+            std::unique_lock<std::mutex> lk(in_mu);
+            // Few, because they are lost if istate dies; the spoke keeps the rest.
+            in_cv.wait(lk, [&] { return in.size() < kMaxInbound; });
+            in.push_back(std::move(m));
+            in_cv.notify_all();
         }
         open = false;
+        {
+            std::lock_guard<std::mutex> lk(in_mu);
+            in_end = true;
+        }
+        in_cv.notify_all();
+        worker.join();
         cv_.notify_all();
         writer.join();
         {
@@ -625,6 +662,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
     FrameOut outbound_; ///< Outbound frame source.
     std::mutex mu_; ///< Guards the outbound queue.
     std::condition_variable cv_; ///< Signals queue producers/consumers.
+    static constexpr size_t kMaxInbound = 64; ///< Messages of a spoke that wait to be handled.
     static constexpr size_t kMaxOutbound = 4096; ///< Messages kept for a spoke that does not read.
     uint64_t session_ = 0; ///< Counts registrations.
     std::deque<GenericHubMsg> out_; ///< Outbound messages awaiting the writer.

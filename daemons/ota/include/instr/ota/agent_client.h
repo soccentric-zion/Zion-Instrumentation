@@ -158,6 +158,7 @@ class AgentClient
 
     std::shared_ptr<grpc::Channel> channel_;      ///< Channel to the agent.
     std::unique_ptr<agent_pb::Ota::Stub> stub_;   ///< Stub on that channel.
+    std::unique_ptr<agent_pb::Ota::Stub> upload_stub_; ///< On a connection of its own.
     std::mutex mu_;                               ///< Guards calls_ and uploads_.
     std::set<grpc::ClientContext*> calls_;        ///< Calls in flight.
     std::set<grpc::ClientContext*> uploads_;      ///< The uploads among them.

@@ -180,6 +180,31 @@ class HqSpool
     {
         return c == SpoolClass::Telemetry ? telemetry_ : protected_;
     }
+    /// @brief What the accessors answer.
+    struct Counters
+    {
+        std::string epoch;       ///< Current epoch.
+        uint64_t last_seq = 0;   ///< Highest number given out.
+        uint64_t acked = 0;      ///< Highest number acknowledged.
+        uint64_t pending = 0;    ///< Frames waiting for an ack.
+        uint64_t bytes = 0;      ///< Bytes on disk.
+        std::array<uint64_t, kSpoolClasses> dropped{}; ///< Drops per class.
+    };
+    /// @brief One operation on the files: holds mu_, and shows the outcome before it lets go.
+    struct Work
+    {
+        HqSpool& spool;                    ///< The spool.
+        std::lock_guard<std::mutex> lk;    ///< Its lock.
+        explicit Work(HqSpool& s) : spool(s), lk(s.mu_)
+        {
+        }
+        ~Work()
+        {
+            spool.publish();
+        }
+    };
+    void publish();
+    Counters counters() const;
     Error load_state(bool* found);
     Error save_state();
     Error drop_oldest(Stream& s, uint64_t* lost);
@@ -188,7 +213,9 @@ class HqSpool
     Error write_record(Stream& s, const std::string& record, uint64_t seq, SpoolClass cls);
     bool collect(Stream& s, uint64_t after_seq, size_t max_records, size_t max_bytes, std::vector<Entry>* out);
 
-    mutable std::mutex mu_;                        ///< Guards everything below.
+    mutable std::mutex seen_mu_;                   ///< Guards seen_; never held during a file operation.
+    Counters seen_;                                ///< As of the last finished operation.
+    std::mutex mu_;                                ///< Guards everything below, also while it waits for the disk.
     IFileSystem& fs_;                              ///< Storage backend.
     HqSpoolConfig cfg_;                            ///< Location and size.
     bool opened_ = false;                          ///< open() succeeded.

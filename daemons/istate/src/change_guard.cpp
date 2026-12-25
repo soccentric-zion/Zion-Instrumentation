@@ -86,7 +86,7 @@ ConfigService::SetResult ConfigService::save(const std::string& daemon, const Co
             res.error = "cannot prepare the way back, so nothing was changed: " + e.str();
             return res;
         }
-        pending_ = next;
+        set_pending(next);
     }
     Error e = store();
     if (!e.ok())
@@ -104,6 +104,14 @@ ConfigService::SetResult ConfigService::save(const std::string& daemon, const Co
     return res;
 }
 
+/// @brief Change what the readers see of the pending change. Call with write_mu_ held.
+/// @param next The change; an empty one when none waits.
+void ConfigService::set_pending(const Pending& next)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    pending_ = next;
+}
+
 /// @brief Remove the journal; the document in force stays.
 /// @return ok(), or why it is still there.
 Error ConfigService::forget()
@@ -114,7 +122,7 @@ Error ConfigService::forget()
             Error e = fs_.remove(p, false);
             if (!e.ok()) return e;
         }
-    pending_ = Pending{};
+    set_pending(Pending{});
     return Error::none();
 }
 
@@ -128,27 +136,35 @@ ConfigService::ChangeEvent ConfigService::undo(const std::string& reason)
     (*doc).load_origins_yaml(pending_.origins);
     if (!pst_.save_config(guarded_, *doc).ok()) return {};
     ChangeEvent ev{pending_.id, "reverted", reason};
-    undone_ = ev;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        undone_ = ev;
+    }
     // If this fails the journal undoes the change once more, to the same document.
-    if (!forget().ok()) pending_ = Pending{};
+    if (!forget().ok()) set_pending(Pending{});
     return ev;
 }
 
 /// @copydoc guard_changes
 std::string ConfigService::guard_changes(const std::string& daemon, CutsConnection cuts, TimeSource& clock, std::function<bool()> hq_online)
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    guarded_ = daemon;
-    cuts_ = std::move(cuts);
-    clock_ = &clock;
-    hq_online_ = std::move(hq_online);
+    std::lock_guard<std::mutex> lk(write_mu_);
+    {
+        std::lock_guard<std::mutex> seen(mu_);
+        guarded_ = daemon;
+        cuts_ = std::move(cuts);
+        clock_ = &clock;
+        hq_online_ = std::move(hq_online);
+    }
     auto text = pst_.read_protected(kJournal);
     if (!text.ok()) return "";
     auto j = json_parse(*text);
     if (!j.ok()) return "";
-    pending_.id = (*j).get_string("change_id");
-    pending_.yaml = (*j).get_string("yaml");
-    pending_.origins = (*j).get_string("origins");
+    Pending left;
+    left.id = (*j).get_string("change_id");
+    left.yaml = (*j).get_string("yaml");
+    left.origins = (*j).get_string("origins");
+    set_pending(left);
     // Should it fail, the deadline of 0 has check_change() try again.
     return undo("").change_id;
 }
@@ -156,7 +172,7 @@ std::string ConfigService::guard_changes(const std::string& daemon, CutsConnecti
 /// @copydoc confirm_change
 Error ConfigService::confirm_change(const std::string& change_id)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (change_id.empty() || change_id != pending_.id) return Error::make(Errc::NotFound, "this change does not wait for a confirmation; it was undone, replaced or already confirmed", "confirm");
     if (clock_->mono_ns() >= pending_.deadline_ns) return Error::make(Errc::NotFound, "too late, this change is being undone", "confirm");
     if (!pending_.applied) return Error::make(Errc::Unavailable, "the change is not applied yet; try again", "confirm");
@@ -166,7 +182,7 @@ Error ConfigService::confirm_change(const std::string& change_id)
 /// @copydoc revert_change
 Result<ConfigService::ChangeEvent> ConfigService::revert_change(const std::string& change_id, const std::string& reason)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (change_id.empty() || change_id != pending_.id) return Result<ChangeEvent>::fail(Errc::NotFound, "this change does not wait any more; it was undone, replaced or confirmed", "revert");
     ChangeEvent ev = undo(reason);
     if (ev.change_id.empty()) return Result<ChangeEvent>::fail(Errc::Io, "the previous settings could not be stored", "revert");
@@ -178,6 +194,13 @@ std::string ConfigService::pending_change() const
 {
     std::lock_guard<std::mutex> lk(mu_);
     return pending_.id;
+}
+
+/// @copydoc for_delivery
+ConfigService::Delivery ConfigService::for_delivery(const std::string& daemon) const
+{
+    std::lock_guard<std::mutex> lk(write_mu_);
+    return {pst_.config(daemon), daemon == guarded_ ? pending_.id : ""};
 }
 
 /// @copydoc change_state
@@ -198,8 +221,9 @@ ConfigService::Trial ConfigService::trial() const
 /// @copydoc change_delivered
 void ConfigService::change_delivered(const std::string& change_id, uint64_t revision)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (change_id != pending_.id) return;
+    std::lock_guard<std::mutex> seen(mu_);
     pending_.revision = revision;
     pending_.applied = false;
 }
@@ -207,9 +231,12 @@ void ConfigService::change_delivered(const std::string& change_id, uint64_t revi
 /// @copydoc change_acked
 ConfigService::ChangeEvent ConfigService::change_acked(uint64_t revision, bool applied, const std::string& reason)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (pending_.id.empty() || pending_.revision == 0 || revision != pending_.revision) return {};
-    pending_.applied = applied;
+    {
+        std::lock_guard<std::mutex> seen(mu_);
+        pending_.applied = applied;
+    }
     if (applied) return {};
     return undo("networkd could not apply it: " + reason);
 }
@@ -217,7 +244,7 @@ ConfigService::ChangeEvent ConfigService::change_acked(uint64_t revision, bool a
 /// @copydoc check_change
 ConfigService::ChangeEvent ConfigService::check_change()
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (pending_.id.empty() || clock_->mono_ns() < pending_.deadline_ns) return {};
     if (!pending_.applied) return undo("it was not applied in time");
     if (pending_.by_operator) return undo("nobody confirmed it in time");
@@ -241,7 +268,7 @@ bool ConfigService::delivery_due() const
 ConfigService::SetResult ConfigService::replace(const std::map<std::string, ConfigDocument>& documents, const std::function<Error()>& store)
 {
     SetResult res;
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(write_mu_);
     if (!pending_.id.empty())
     {
         res.error = "a network change is waiting for its confirmation; confirm it or let it expire first";

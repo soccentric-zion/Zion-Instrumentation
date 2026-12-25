@@ -72,6 +72,19 @@ const std::map<std::string, std::vector<std::string>>& dependency_edges()
     return edges;
 }
 
+/// @brief Tell the event sink. Call without mu_: the sink writes to the disk.
+/// @param kind Event kind.
+/// @param detail Its detail.
+void Orchestrator::report(const std::string& kind, const std::string& detail)
+{
+    std::function<void(const std::string&, const std::string&)> sink;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
+        sink = event_sink_;
+    }
+    if (sink) sink(kind, detail);
+}
+
 /// @brief Declare all spokes in startup order.
 /// @param names Spoke names to declare.
 void Orchestrator::declare_spokes(const std::vector<std::string>& names)
@@ -90,28 +103,30 @@ void Orchestrator::declare_spokes(const std::vector<std::string>& names)
 /// @return True when every required unit started.
 bool Orchestrator::start_all()
 {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     bool ok = true;
     // Readiness order = startup_order with dependency edges respected (edges
     // are consistent with the declared order).
     for (const auto& name : startup_order())
     {
-        auto it = spokes_.find(name);
-        if (it == spokes_.end()) continue;
+        std::string unit;
+        {
+            std::lock_guard<std::recursive_mutex> lk(mu_);
+            auto it = spokes_.find(name);
+            if (it == spokes_.end()) continue;
+            unit = it->second.unit;
+            it->second.state = SpokeState::Starting;
+        }
         // Dependencies start earlier in the declared order (systemd owns unit
         // ordering); readiness arrives via registration.
-        Error e = plat_.unit_start(it->second.unit);
-        if (e.ok())
+        const bool started = plat_.unit_start(unit).ok();
+        if (!started)
         {
-            it->second.state = SpokeState::Starting;
-            if (event_sink_) event_sink_("restart", "{\"daemon\":\"" + name + "\",\"action\":\"start\"}");
-        }
-        else
-        {
-            it->second.state = SpokeState::Degraded;
+            std::lock_guard<std::recursive_mutex> lk(mu_);
+            SpokeInfo& info = spokes_[name];
+            if (info.state == SpokeState::Starting) info.state = SpokeState::Degraded; // else it is here all the same
             ok = false;
-            if (event_sink_) event_sink_("restart", "{\"daemon\":\"" + name + "\",\"action\":\"start-failed\"}");
         }
+        report("restart", "{\"daemon\":\"" + name + "\",\"action\":\"" + (started ? "start" : "start-failed") + "\"}");
     }
     return ok;
 }
@@ -125,7 +140,7 @@ bool Orchestrator::start_all()
 /// @return The handshake outcome.
 Orchestrator::Reg Orchestrator::register_spoke(const std::string& name, const std::string& build_version, uint32_t proto_version, const std::vector<std::string>& capabilities, std::string* refusal_reason)
 {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::unique_lock<std::recursive_mutex> lk(mu_);
     auto it = spokes_.find(name);
     if (it == spokes_.end())
     {
@@ -138,12 +153,12 @@ Orchestrator::Reg Orchestrator::register_spoke(const std::string& name, const st
         // guess (REQ §3.1, §11).
         if (refusal_reason) *refusal_reason = "proto schema version mismatch: spoke " + std::to_string(proto_version) + " vs istate " + std::to_string(transport::kProtoSchemaVersion);
         it->second.state = SpokeState::Degraded;
-        if (event_sink_)
-            // Use the generated id, not a literal: a hand-written one had the
-            // module and type nibbles transposed (0x1_01_0_3001 instead of
-            // 0x1_01_3_0001), so HQ would have received an alarm that decodes to
-            // nothing in the catalog (§8).
-            event_sink_("alarm", "{\"alarm_id\":" + std::to_string(INSTR_ALARM_ISTATE_PROTO_MISMATCH) + ",\"detail\":\"proto mismatch " + name + "\"}");
+        lk.unlock();
+        // Use the generated id, not a literal: a hand-written one had the
+        // module and type nibbles transposed (0x1_01_0_3001 instead of
+        // 0x1_01_3_0001), so HQ would have received an alarm that decodes to
+        // nothing in the catalog (§8).
+        report("alarm", "{\"alarm_id\":" + std::to_string(INSTR_ALARM_ISTATE_PROTO_MISMATCH) + ",\"detail\":\"proto mismatch " + name + "\"}");
         return Reg::SchemaMismatch;
     }
     it->second.build_version = build_version;
@@ -214,8 +229,9 @@ void Orchestrator::note_pong(const std::string& daemon, uint64_t nonce)
 /// @return Liveness events to emit.
 std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now_s, double hang_timeout_s)
 {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     std::vector<LivenessEvent> out;
+    std::vector<std::pair<std::string, std::string>> hung; // daemon and unit
+    std::unique_lock<std::recursive_mutex> lk(mu_);
     const uint64_t now_mono = ts_.mono_ns();
     for (auto& kv : spokes_)
     {
@@ -276,9 +292,8 @@ std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now
                 out.push_back({kv.first, "hung"});
                 // Request restart through systemd (§7.1: orchestration, not
                 // supervision — systemd owns the restart itself).
-                (void)plat_.unit_restart(info.unit);
+                hung.emplace_back(kv.first, info.unit);
                 out.push_back({kv.first, "restarted"});
-                if (event_sink_) event_sink_("restart", "{\"daemon\":\"" + kv.first + "\",\"reason\":\"hang\"}");
             }
         }
         else if (info.state == SpokeState::Hung)
@@ -289,6 +304,12 @@ std::vector<Orchestrator::LivenessEvent> Orchestrator::liveness_sweep(double now
         }
         else { info.live = true; }
         (void)now_s;
+    }
+    lk.unlock(); // systemctl and the event wait for the disk
+    for (const auto& h : hung)
+    {
+        (void)plat_.unit_restart(h.second);
+        report("restart", "{\"daemon\":\"" + h.first + "\",\"reason\":\"hang\"}");
     }
     return out;
 }
@@ -315,23 +336,40 @@ bool Orchestrator::required_live() const
 /// @return ok() once systemd accepted the request, or why it was refused.
 Error Orchestrator::control(const std::string& name, const std::string& action)
 {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
-    auto it = spokes_.find(name);
-    if (it == spokes_.end()) return Error::make(Errc::NotFound, "unknown spoke", name);
-    SpokeInfo& info = it->second;
-    Error e = Error::none();
-    if (action == "start") { e = plat_.unit_start(info.unit); }
-    else if (action == "stop") { e = plat_.unit_stop(info.unit); }
-    else if (action == "restart") { e = plat_.unit_restart(info.unit); }
-    else { return Error::make(Errc::InvalidArgument, "action must be start|stop|restart", action); }
-    if (!e.ok()) return e;
-    if (action == "stop")
+    std::lock_guard<std::mutex> one(control_mu_);
+    if (action != "start" && action != "stop" && action != "restart") return Error::make(Errc::InvalidArgument, "action must be start|stop|restart", action);
+    std::string unit;
+    SpokeState before, during;
+    bool live;
     {
-        info.state = SpokeState::Stopped;
-        info.live = false;
+        // Noted first: a sweep in between must not take the daemon that goes
+        // away for one that crashed.
+        std::lock_guard<std::recursive_mutex> lk(mu_);
+        auto it = spokes_.find(name);
+        if (it == spokes_.end()) return Error::make(Errc::NotFound, "unknown spoke", name);
+        SpokeInfo& info = it->second;
+        unit = info.unit;
+        before = info.state;
+        live = info.live;
+        if (action == "stop")
+        {
+            info.state = SpokeState::Stopped;
+            info.live = false;
+        }
+        else if (action == "restart" || info.state == SpokeState::Stopped || info.state == SpokeState::Expected) { info.state = SpokeState::Starting; }
+        during = info.state;
     }
-    else if (action == "restart" || info.state == SpokeState::Stopped || info.state == SpokeState::Expected) { info.state = SpokeState::Starting; }
-    return Error::none();
+    // systemctl is a program on the disk: nobody waits for it with mu_ held.
+    const Error e = action == "start" ? plat_.unit_start(unit) : action == "stop" ? plat_.unit_stop(unit) : plat_.unit_restart(unit);
+    if (e.ok()) return e;
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    SpokeInfo& info = spokes_[name];
+    if (info.state == during)
+    {
+        info.state = before;
+        info.live = live;
+    }
+    return e;
 }
 
 /// @brief Look up one spoke.

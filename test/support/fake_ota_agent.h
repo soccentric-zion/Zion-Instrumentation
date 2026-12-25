@@ -128,6 +128,7 @@ class FakeOtaAgent final : public agent_pb::Ota::Service
     std::string installing_version;              ///< Version going into the other slot.
     bool reboot_broken = false;                  ///< Reboot answers 1019, as when systemd refused the last one.
     int reboots = 0;                             ///< Reboot calls accepted.
+    std::atomic<int> discard_ms{0};              ///< How long discarding a package takes.
     std::atomic<bool> stopping{false};           ///< Server is going down.
 
     /// @brief Come back up the way the bootloader would.
@@ -293,6 +294,7 @@ class FakeOtaAgent final : public agent_pb::Ota::Service
     }
     grpc::Status DiscardPackage(grpc::ServerContext*, const agent_pb::DiscardRequest* q, agent_pb::DiscardResponse*) override
     {
+        std::this_thread::sleep_for(std::chrono::milliseconds(discard_ms));
         std::lock_guard<std::mutex> lk(mu);
         return uploads.erase(q->package_id()) ? grpc::Status::OK : refuse(1015, "no such package");
     }

@@ -118,24 +118,26 @@ void UpdateFlow::load()
     last_ = {r.req.command_id, r.req.rollout_id, r.req.artifact_id, r.phase, 0, r.detail, r.from_version};
 }
 
-void UpdateFlow::save_locked()
+void UpdateFlow::save()
 {
+    std::lock_guard<std::mutex> one(file_mu_);
+    const Record rec = record(); // the newest: a write never undoes a later one
     JValue j = JValue::object();
-    j.set("command_id", JValue(rec_.req.command_id));
-    j.set("path", JValue(rec_.req.path));
-    j.set("rollout_id", JValue(rec_.req.rollout_id));
-    j.set("artifact_id", JValue(rec_.req.artifact_id));
-    j.set("version", JValue(rec_.req.version));
-    j.set("sha256", JValue(rec_.req.sha256));
-    j.set("size_bytes", JValue(double(rec_.req.size_bytes)));
-    j.set("phase", JValue(int(rec_.phase)));
-    j.set("package_id", JValue(rec_.package_id));
-    j.set("from_slot", JValue(rec_.from_slot));
-    j.set("from_version", JValue(rec_.from_version));
-    j.set("target_slot", JValue(rec_.target_slot));
-    j.set("boot_id", JValue(rec_.boot_id));
-    j.set("detail", JValue(rec_.detail));
-    j.set("reported", JValue(rec_.reported));
+    j.set("command_id", JValue(rec.req.command_id));
+    j.set("path", JValue(rec.req.path));
+    j.set("rollout_id", JValue(rec.req.rollout_id));
+    j.set("artifact_id", JValue(rec.req.artifact_id));
+    j.set("version", JValue(rec.req.version));
+    j.set("sha256", JValue(rec.req.sha256));
+    j.set("size_bytes", JValue(double(rec.req.size_bytes)));
+    j.set("phase", JValue(int(rec.phase)));
+    j.set("package_id", JValue(rec.package_id));
+    j.set("from_slot", JValue(rec.from_slot));
+    j.set("from_version", JValue(rec.from_version));
+    j.set("target_slot", JValue(rec.target_slot));
+    j.set("boot_id", JValue(rec.boot_id));
+    j.set("detail", JValue(rec.detail));
+    j.set("reported", JValue(rec.reported));
     const size_t slash = path_.find_last_of('/');
     if (slash != std::string::npos) (void)fs_.mkdirs(path_.substr(0, slash));
     Error e = AtomicFile::write(fs_, path_, j.dump());
@@ -168,10 +170,12 @@ void UpdateFlow::report(uint32_t percent, const std::string& detail)
     }
     const bool stored = sink && sink(r);
     if (!stored || !ended(r.phase)) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    if (rec_.phase != r.phase || rec_.reported) return;
-    rec_.reported = true;
-    save_locked();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (rec_.phase != r.phase || rec_.reported) return;
+        rec_.reported = true;
+    }
+    save();
 }
 
 void UpdateFlow::set_sink(Sink sink)
@@ -194,8 +198,8 @@ void UpdateFlow::enter(UpdatePhase phase, const std::string& detail)
         rec_.phase = phase;
         rec_.detail = detail;
         rec_.reported = false;
-        save_locked();
     }
+    save();
     report(phase == UpdatePhase::Confirmed ? 100 : 0, detail);
 }
 
@@ -216,11 +220,14 @@ void UpdateFlow::fail(const std::string& why)
 
 void UpdateFlow::drop_file()
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (rec_.req.path.empty()) return;
-    (void)fs_.remove(rec_.req.path, false);
-    rec_.req.path.clear();
-    save_locked();
+    const std::string path = record().req.path;
+    if (path.empty()) return;
+    (void)fs_.remove(path, false);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        rec_.req.path.clear();
+    }
+    save();
 }
 
 UpdateReport UpdateFlow::last() const
@@ -413,8 +420,8 @@ bool UpdateFlow::download(std::shared_ptr<PackageSource> source)
     {
         std::lock_guard<std::mutex> lk(mu_);
         rec_.package_id = (*up).get_string("package_id");
-        save_locked();
     }
+    save();
     if (!r.req.version.empty() && version != r.req.version)
     {
         fail("the package holds version " + version + ", not " + r.req.version);
@@ -474,11 +481,12 @@ void UpdateFlow::wait_installed()
             if (v.slot.empty()) return fail("the running slot is not known after a restart during the install");
             // The device restarted before "installed" was on record.
             if (v.slot == r.from_slot) return fail("the device restarted during the install; the old system keeps running");
-            std::lock_guard<std::mutex> lk(mu_);
-            rec_.target_slot = v.slot;
-            rec_.phase = UpdatePhase::Rebooting;
-            save_locked();
-            return;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                rec_.target_slot = v.slot;
+                rec_.phase = UpdatePhase::Rebooting;
+            }
+            return save();
         }
         else if (v.phase == "awaiting-reboot")
         {

@@ -196,7 +196,8 @@ class HqLink
     struct Session;
 
     void load();
-    Error save_locked();
+    Error write_file(const Stored& st);
+    Error save();
     bool clock_wrong(std::string* why) const;
     Result<std::string> roots(const std::string& ca_pem) const;
     std::shared_ptr<grpc::Channel> open_channel(const std::string& endpoint, const std::string& roots) const;
@@ -210,7 +211,8 @@ class HqLink
 
     Deps d_;                              ///< Collaborators.
     std::mutex pair_mu_;                  ///< One pair() or unpair() at a time.
-    mutable std::mutex mu_;               ///< Guards everything below.
+    std::mutex file_mu_;                  ///< One change of the file at a time; taken after pair_mu_ and before mu_.
+    mutable std::mutex mu_;               ///< Guards everything below. Never held during a file operation.
     std::condition_variable cv_;          ///< Any change below.
     Stored st_;                           ///< Stored pairing.
     bool paired_ = false;                 ///< st_ is valid.

@@ -166,6 +166,9 @@ AgentClient::AgentClient(const std::string& target)
     args.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
     channel_ = grpc::CreateCustomChannel(target, grpc::InsecureChannelCredentials(), args);
     stub_ = agent_pb::Ota::NewStub(channel_);
+    // A connection of its own: a question must not wait behind a package.
+    args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    upload_stub_ = agent_pb::Ota::NewStub(grpc::CreateCustomChannel(target, grpc::InsecureChannelCredentials(), args));
 }
 
 AgentStatus AgentClient::status()
@@ -217,7 +220,7 @@ Result<std::string> AgentClient::upload(const UploadSpec& spec, const NextChunk&
 {
     Call call(*this, 0, true);
     agent_pb::UploadResponse resp;
-    auto w = stub_->UploadPackage(&call.ctx, &resp);
+    auto w = upload_stub_->UploadPackage(&call.ctx, &resp);
     agent_pb::UploadRequest req;
     auto* h = req.mutable_header();
     h->set_filename(spec.filename);

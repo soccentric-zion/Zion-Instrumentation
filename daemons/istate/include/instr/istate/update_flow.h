@@ -200,7 +200,7 @@ class UpdateFlow
     void drop_file();
     void report(uint32_t percent, const std::string& detail);
     void load();
-    void save_locked();
+    void save();
     Record record() const;
     /// @brief Sleep unless stopped.
     /// @return False when stopped.
@@ -214,7 +214,8 @@ class UpdateFlow
     std::function<Error()> reboot_;   ///< Fallback reboot.
     Timing timing_;                   ///< Intervals.
 
-    mutable std::mutex mu_;           ///< Guards the members below.
+    std::mutex file_mu_;              ///< One write of the record at a time; taken before mu_.
+    mutable std::mutex mu_;           ///< Guards the members below. Never held during a file operation.
     Record rec_;                      ///< Current or last update.
     Sink sink_;                       ///< Report sink.
     UpdateReport last_;               ///< Last report built.

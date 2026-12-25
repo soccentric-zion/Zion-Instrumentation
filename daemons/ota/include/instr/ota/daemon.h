@@ -162,10 +162,11 @@ class OtaCore
     };
     /// @brief Send an event to the sink.
     void emit(const OtaProgressEvent& ev);
-    /// @brief Write saved_ (mu_ held).
-    void save_locked();
-    /// @brief Forget a package (takes mu_).
-    void forget_package(const std::string& package_id);
+    /// @brief Write saved_. Call without mu_.
+    void save();
+    /// @brief Forget a package (takes mu_); the caller sees to save().
+    /// @return True when it was the staged one.
+    bool forget_package(const std::string& package_id);
     /// @brief Follow the agent's install unless that is already happening.
     void ensure_watching();
     /// @brief Body of the watcher thread.
@@ -180,10 +181,12 @@ class OtaCore
     Logger& log_;               ///< Logger.
     std::string state_path_;    ///< File behind saved_.
 
-    mutable std::mutex mu_;     ///< Guards everything below up to watch_mu_.
+    std::mutex file_mu_;        ///< One write of the file at a time; taken before mu_.
+    mutable std::mutex mu_;     ///< Guards everything below up to watch_mu_. Never held during a file operation.
     OtaConfig cfg_;             ///< Policy.
     bool configured_ = false;   ///< istate delivered cfg_; until then the windows are not known.
     Saved saved_;               ///< Persistent state.
+    std::atomic<bool> unsaved_{false};   ///< saved_ changed and nobody has written it yet.
     std::string phase_;         ///< Last phase the watcher saw.
     uint32_t percent_ = 0;      ///< Last percentage the watcher saw.
     std::string failure_;       ///< Why the last install failed.
@@ -262,6 +265,7 @@ class OtaSpoke
     /// @brief Run one command and ack it.
     void run(const common::Command& cmd);
     /// @brief The "upload" command: the only one that needs istate's package stream.
+    void ask_status(const common::Command& cmd);
     CommandResult run_upload(const std::string& json_args);
 
     OtaCore* core_;                        ///< Domain core (not owned).
@@ -279,6 +283,9 @@ class OtaSpoke
     std::unique_ptr<TaskQueue> uploads_;   ///< Runs "upload".
     std::unique_ptr<TaskQueue> packages_;  ///< Runs "install" and "inspect".
     std::unique_ptr<TaskQueue> commands_;  ///< Runs everything else.
+    std::unique_ptr<TaskQueue> questions_; ///< Runs "status" and "window-check": they do not wait for the others.
+    std::mutex asked_mu_;                  ///< Guards asked_.
+    std::vector<uint64_t> asked_;          ///< "status" commands that wait for the next answer.
 };
 
 } // namespace ota

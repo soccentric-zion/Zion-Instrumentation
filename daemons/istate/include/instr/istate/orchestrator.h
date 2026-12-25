@@ -244,7 +244,10 @@ class Orchestrator
     std::function<bool(const std::string&, uint64_t)> send_ping_;   ///< Ping sender.
     uint64_t next_nonce_ = 1;         ///< Ping nonce generator.
     std::vector<std::string> required_;     ///< Daemons the keep-alive depends on.
-    mutable std::recursive_mutex mu_;       ///< Guards the spoke table: gRPC threads and the main loop share it.
+    void report(const std::string& kind, const std::string& detail);
+
+    std::mutex control_mu_;                 ///< One control() at a time; taken before mu_.
+    mutable std::recursive_mutex mu_;       ///< Guards the spoke table: gRPC threads and the main loop share it. Never held while systemd or the disk is waited for.
     std::function<void(const std::string&, const std::string&)> event_sink_;   ///< Event sink.
 };
 

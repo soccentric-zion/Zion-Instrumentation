@@ -138,6 +138,9 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         // while adding them — merge_release adds only what is missing.
         migrate_config(default_yaml);
     }
+    // From here on nobody who asks for a document waits for the disk.
+    for (const auto& kv : default_yaml) (void)pst_.config(kv.first);
+    boot_count_ = plat_.boot_count();
 
     // 3. Load persisted schemas for config validation (registered by wiring).
     // 4. Who this device is. It needs no factory files, network or HQ, and a
@@ -610,9 +613,9 @@ bool IstateCore::send_alarm(uint32_t alarm_id, const std::optional<std::string>&
 bool IstateCore::deliver_config(const std::string& daemon)
 {
     std::lock_guard<std::mutex> one(deliver_mu_);
-    // Taken before the document: what is loaded then contains the change.
-    const std::string change = daemon == "networkd" ? config_service_.pending_change() : "";
-    auto doc = config_service_.get(daemon);
+    const auto next = config_service_.for_delivery(daemon);
+    const std::string& change = next.change_id;
+    const auto& doc = next.doc;
     if (!doc.ok())
     {
         // No config yet (virgin, or unrecoverable): the spoke keeps its compiled
@@ -781,7 +784,7 @@ std::string IstateCore::system_info_json() const
     o.set("istate_state", JValue(orchestrator_.degraded() ? "degraded" : "operational"));
     o.set("provisioning_state", JValue(provisioner_.state_name(provisioner_.state())));
     o.set("boot_id", JValue(ts_.boot_id()));
-    o.set("boot_count", JValue(double(plat_.boot_count())));
+    o.set("boot_count", JValue(double(boot_count_)));
     o.set("clean_shutdown", JValue(last_shutdown_clean()));
     // Capability manifest (§5.1): what this board actually has, from its
     // descriptor — not a fixed list that claims every feature everywhere.

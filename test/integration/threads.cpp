@@ -143,6 +143,15 @@ TEST(Threads, EveryEntryPointAtOnce)
             auto files = core.config_snapshot();
             if (files.ok() && !files->empty()) (void)core.restore_config(*files, "1", "b");
         },
+        [&](int i) { // the HQ link's side of the outbox, and what the pages show of it
+            core.outbox().set_paired(true);
+            core.outbox().telemetry("{\"samples\":[{\"metric\":\"m\",\"value\":1}]}");
+            (void)core.outbox().read(core.outbox().spool().acked_seq(), 8, 4096);
+            if (i % 4 == 0) core.outbox().ack(core.outbox().spool().epoch(), core.outbox().spool().last_seq());
+            (void)core.outbox().spool().pending();
+            (void)core.outbox().spool().dropped();
+        },
+        [&](int i) { (void)core.orchestrator().control("backup", i % 2 ? "stop" : "start"); },
         [&](int i) { // a push from HQ
             (void)core.push_config({{"telemetry", "interval: " + std::to_string(i + 1) + "\n"}});
             core.config_service().set_schema("backup", JValue::object());

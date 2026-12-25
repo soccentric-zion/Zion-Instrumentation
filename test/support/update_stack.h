@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "fake_ota_agent.h"
+#include "slow_fs.h"
 #include "instr/istate/hubs.h"
 #include "instr/ota/daemon.h"
 #include "instr/platform/simulated.h"
@@ -47,7 +48,7 @@ struct UpdateStack
 {
     TempDir dir;
     std::string agent_target;
-    instr::NativeFileSystem fs;
+    SlowFs fs;                                              ///< As fast as the disk until a test sets delay_ms.
     instr::platform::SimulatedPlatform plat;
     instr::ManualTimeSource ts;
     instr::MemorySink sink;

@@ -207,21 +207,36 @@ void HqLink::load()
     paired_ = !st_.endpoint.empty() && !st_.device_id.empty() && !st_.credential.empty();
 }
 
-/// @brief Write hq-link.yaml (JSON is YAML). Call with mu_ held.
+/// @brief Write hq-link.yaml (JSON is YAML). Call with file_mu_ held.
+/// @param st What to write.
 /// @return ok(), or the storage error.
-Error HqLink::save_locked()
+Error HqLink::write_file(const Stored& st)
 {
     JValue o = JValue::object();
-    o.set("endpoint", JValue(st_.endpoint));
-    o.set("ca_pem", JValue(st_.ca_pem));
-    o.set("device_id", JValue(st_.device_id));
-    o.set("credential", JValue(st_.credential));
-    o.set("config_signing_public_key", JValue(crypto::base64_encode(st_.signing_key)));
+    o.set("endpoint", JValue(st.endpoint));
+    o.set("ca_pem", JValue(st.ca_pem));
+    o.set("device_id", JValue(st.device_id));
+    o.set("credential", JValue(st.credential));
+    o.set("config_signing_public_key", JValue(crypto::base64_encode(st.signing_key)));
     // As text: a number would lose digits past 2^53.
-    o.set("config_revision", JValue(std::to_string(st_.config_revision)));
-    o.set("last_online_unix_ms", JValue(double(st_.last_online_unix_ms)));
+    o.set("config_revision", JValue(std::to_string(st.config_revision)));
+    o.set("last_online_unix_ms", JValue(double(st.last_online_unix_ms)));
     d_.fs.mkdirs(d_.state_path.substr(0, d_.state_path.rfind('/')));
     return AtomicFile::write_protected(d_.fs, d_.state_path, o.dump() + "\n");
+}
+
+/// @brief Store the pairing as it is now. Without one there is nothing to store.
+/// @return ok(), or the storage error.
+Error HqLink::save()
+{
+    std::lock_guard<std::mutex> one(file_mu_);
+    Stored st;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!paired_) return Error::none();
+        st = st_;
+    }
+    return write_file(st);
 }
 
 /// @brief Current state.
@@ -277,10 +292,12 @@ uint64_t HqLink::config_revision() const
 /// @return ok(), or the storage error.
 Error HqLink::set_config_revision(uint64_t revision)
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (!paired_) return Error::make(Errc::Unavailable, "not paired", "config_revision");
-    st_.config_revision = revision;
-    return save_locked();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!paired_) return Error::make(Errc::Unavailable, "not paired", "config_revision");
+        st_.config_revision = revision;
+    }
+    return save();
 }
 
 /// @brief Best known time.
@@ -432,20 +449,18 @@ HqLink::PairResult HqLink::pair(const std::string& endpoint, const std::string& 
     const std::string& key = res.config_signing_public_key();
     if (res.device_id().empty() || res.credential_token().empty() || (!key.empty() && key.size() != 32)) return fail("internal", "HQ sent an incomplete pairing answer");
 
+    Stored st;
+    st.endpoint = ep->str();
+    st.ca_pem = ca_pem;
+    st.device_id = res.device_id();
+    st.credential = res.credential_token();
+    st.signing_key = key;
     {
+        std::lock_guard<std::mutex> file(file_mu_);
+        Error e = write_file(st);
+        if (!e.ok()) return fail("internal", "the credential could not be stored: " + e.message);
         std::lock_guard<std::mutex> lk(mu_);
-        st_ = Stored();
-        st_.endpoint = ep->str();
-        st_.ca_pem = ca_pem;
-        st_.device_id = res.device_id();
-        st_.credential = res.credential_token();
-        st_.signing_key = key;
-        Error e = save_locked();
-        if (!e.ok())
-        {
-            st_ = Stored();
-            return fail("internal", "the credential could not be stored: " + e.message);
-        }
+        st_ = st;
         paired_ = true;
         ++generation_;
         state_ = "connecting";
@@ -466,8 +481,12 @@ HqLink::PairResult HqLink::pair(const std::string& endpoint, const std::string& 
 Error HqLink::unpair()
 {
     std::lock_guard<std::mutex> one(pair_mu_);
-    std::unique_lock<std::mutex> lk(mu_);
-    if (!paired_) return Error::make(Errc::NotFound, "the device is not paired", "unpair");
+    // Until the pairing is forgotten: a save in between would bring it back.
+    std::unique_lock<std::mutex> file(file_mu_);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!paired_) return Error::make(Errc::NotFound, "the device is not paired", "unpair");
+    }
     // The backup first: a crash in between leaves the pairing whole or gone.
     Error first;
     for (const std::string& f : {AtomicFile::backup_path(d_.state_path), AtomicFile::checksum_path(AtomicFile::backup_path(d_.state_path)), d_.state_path, AtomicFile::checksum_path(d_.state_path)})
@@ -477,6 +496,8 @@ Error HqLink::unpair()
         if (!e.ok() && first.ok()) first = e;
     }
     if (!first.ok()) return first;
+    std::unique_lock<std::mutex> lk(mu_);
+    file.unlock();
     paired_ = false;
     st_ = Stored();
     ++generation_;
@@ -532,11 +553,11 @@ void HqLink::run()
         Failure f;
         if (clock_wrong(&f.text)) { f.kind = Failure::Kind::Clock; }
         else { f = run_session(st); }
+        if (f.was_online) (void)save(); // last_online
         double delay;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (generation_ != seen_generation) continue;
-            if (f.was_online) (void)save_locked(); // last_online
             if (!running_) continue;
             state_ = f.kind == Failure::Kind::Rejected ? "rejected" : "offline";
             const char* prefix = f.kind == Failure::Kind::Clock ? "clock: " : f.kind == Failure::Kind::Tls ? "tls: " : "";

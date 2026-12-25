@@ -99,6 +99,11 @@ std::vector<std::string> BudgetManager::over_limit() const
 PstStore::MountReport PstStore::mount()
 {
     MountReport rep;
+    {
+        std::lock_guard<std::mutex> lk(mem_mu_);
+        docs_.clear();
+        schema_version_.clear();
+    }
     fs_.mkdirs(root_);
     fs_.mkdirs(path("system"));
     // The other daemons' directories belong to them; tmpfiles.d creates those.
@@ -139,6 +144,7 @@ PstStore::MountReport PstStore::mount()
 /// @param daemon_default_yaml Image default YAML per daemon.
 Error PstStore::seed_defaults(const std::map<std::string, std::string>& daemon_default_yaml)
 {
+    Batch all(*this);
     for (const auto& kv : daemon_default_yaml)
     {
         std::string dir = path("system/" + kv.first);
@@ -172,12 +178,84 @@ Result<ConfigDocument> PstStore::load_config(const std::string& daemon) const
     return parsed;
 }
 
+/// @copydoc config
+Result<ConfigDocument> PstStore::config(const std::string& daemon) const
+{
+    uint64_t seen;
+    {
+        std::lock_guard<std::mutex> lk(mem_mu_);
+        auto it = docs_.find(daemon);
+        if (it != docs_.end()) return Result<ConfigDocument>::good(it->second);
+        seen = writes_;
+    }
+    auto doc = load_config(daemon);
+    std::lock_guard<std::mutex> lk(mem_mu_);
+    if (doc.ok() && dirty_.empty() && writes_ == seen) docs_.emplace(daemon, *doc);
+    return doc;
+}
+
+/// @brief Keep changed documents out of sight.
+/// @param pst Store that is about to be written.
+PstStore::Batch::Batch(PstStore& pst) : pst_(pst)
+{
+    std::lock_guard<std::mutex> lk(pst_.mem_mu_);
+    ++pst_.batches_;
+}
+
+/// @brief Show them, when this is the outermost batch.
+PstStore::Batch::~Batch()
+{
+    {
+        std::lock_guard<std::mutex> lk(pst_.mem_mu_);
+        if (--pst_.batches_ > 0) return;
+    }
+    pst_.publish();
+}
+
+/// @brief A file is about to change; note whose document that is.
+/// @param rel_path File below the root.
+void PstStore::changing(const std::string& rel_path)
+{
+    const size_t dir = rel_path.find('/'), file = rel_path.rfind('/');
+    if (dir == file || rel_path.compare(0, dir, "system") != 0) return;
+    const std::string name = rel_path.substr(file + 1);
+    if (name != "config.yaml" && name != "origins.yaml") return;
+    std::lock_guard<std::mutex> lk(mem_mu_);
+    dirty_.insert(rel_path.substr(dir + 1, file - dir - 1));
+    ++writes_;
+}
+
+/// @brief Read the changed documents back and show them all at once.
+///
+/// Read back, because a write that failed may have replaced the file or not.
+void PstStore::publish()
+{
+    std::set<std::string> names;
+    {
+        std::lock_guard<std::mutex> lk(mem_mu_);
+        if (dirty_.empty() || batches_ > 0) return;
+        names = dirty_;
+    }
+    std::map<std::string, ConfigDocument> now;
+    for (const auto& n : names)
+        if (auto doc = load_config(n); doc.ok()) now[n] = *doc;
+    std::lock_guard<std::mutex> lk(mem_mu_);
+    for (const auto& n : names)
+    {
+        docs_.erase(n);
+        dirty_.erase(n);
+    }
+    docs_.insert(now.begin(), now.end());
+    ++writes_;
+}
+
 /// @brief Persist a daemon's configuration atomically (checksum + .bak).
 /// @param daemon Daemon whose config to write.
 /// @param doc Document to persist.
 Error PstStore::save_config(const std::string& daemon, const ConfigDocument& doc)
 {
     if (!daemon_name(daemon)) return Error::make(Errc::InvalidArgument, "unknown daemon", "config");
+    Batch both(*this);
     fs_.mkdirs(path("system/" + daemon));
     Error e = write_protected("system/" + daemon + "/config.yaml", doc.to_yaml());
     if (!e.ok()) return e;
@@ -199,25 +277,49 @@ Error PstStore::write_protected(const std::string& rel_path, const std::string& 
 {
     size_t pos = rel_path.find_last_of('/');
     if (pos != std::string::npos) fs_.mkdirs(path(rel_path.substr(0, pos)));
-    return AtomicFile::write_protected(fs_, path(rel_path), data);
+    changing(rel_path);
+    const Error e = AtomicFile::write_protected(fs_, path(rel_path), data);
+    publish();
+    return e;
 }
 
-/// @brief Current on-disk schema version.
+/// @copydoc remove_protected
+Error PstStore::remove_protected(const std::string& rel_path)
+{
+    const std::string file = path(rel_path), backup = AtomicFile::backup_path(file);
+    changing(rel_path);
+    Error e;
+    for (const std::string& f : {file, AtomicFile::checksum_path(file), backup, AtomicFile::checksum_path(backup)})
+        if (e.ok() && fs_.exists(f)) e = fs_.remove(f, false);
+    publish();
+    return e;
+}
+
+/// @brief Current schema version.
 /// @return The schema version recorded on disk.
 std::string PstStore::schema_version() const
 {
+    {
+        std::lock_guard<std::mutex> lk(mem_mu_);
+        if (!schema_version_.empty()) return schema_version_;
+    }
     auto txt = read_protected("system/.schema-version");
     if (!txt.ok()) return "0";
     std::string s = *txt;
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
-    return s;
+    std::lock_guard<std::mutex> lk(mem_mu_);
+    if (schema_version_.empty()) schema_version_ = s; // else a newer one was set meanwhile
+    return schema_version_;
 }
 
 /// @brief Record a new schema version.
 /// @param v Schema version to record.
 Error PstStore::set_schema_version(const std::string& v)
 {
-    return write_protected("system/.schema-version", v + "\n");
+    const Error e = write_protected("system/.schema-version", v + "\n");
+    std::lock_guard<std::mutex> lk(mem_mu_);
+    schema_version_ = e.ok() ? v : ""; // after a failure the file knows
+    return e;
 }
 
 /// @brief Merge a release's defaults, preserving existing values by origin.
@@ -226,6 +328,7 @@ Error PstStore::set_schema_version(const std::string& v)
 std::vector<std::string> PstStore::migrate(const std::map<std::string, std::string>& new_defaults)
 {
     std::vector<std::string> added;
+    Batch all(*this);
     for (const auto& kv : new_defaults)
     {
         std::string cfg_path = "system/" + kv.first + "/config.yaml";

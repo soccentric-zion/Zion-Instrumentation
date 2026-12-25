@@ -172,7 +172,7 @@ HqSpool::HqSpool(IFileSystem& fs, HqSpoolConfig cfg) : fs_(fs), cfg_(std::move(c
 /// @brief Read back what is on disk, or create an empty spool.
 Error HqSpool::open(OpenReport* report)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     OpenReport rep;
     opened_ = false;
     bytes_ = 0;
@@ -300,7 +300,7 @@ Error HqSpool::save_state()
 /// @brief Store one frame.
 Result<HqSpool::Appended> HqSpool::append(SpoolClass cls, const std::string& payload, const Stamp& at)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     if (!opened_) return Result<Appended>::fail(Errc::Unavailable, "spool is not open", cfg_.dir);
     return append_locked(cls, payload, at.mono_ns, at.wall_ns, boot_tag(at.boot_id));
 }
@@ -439,7 +439,7 @@ void HqSpool::trim_acked(Stream& s)
 /// @brief Unacknowledged frames after @p after_seq, in order.
 std::vector<HqSpool::Entry> HqSpool::read(uint64_t after_seq, size_t max_records, size_t max_bytes)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     after_seq = std::max(after_seq, acked_);
     std::vector<Entry> a, b, out;
     const bool all_a = collect(telemetry_, after_seq, max_records, max_bytes, &a);
@@ -503,7 +503,7 @@ bool HqSpool::collect(Stream& s, uint64_t after_seq, size_t max_records, size_t 
 /// @brief HQ has stored everything up to @p up_to_seq.
 Error HqSpool::ack(const std::string& epoch, uint64_t up_to_seq)
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     if (epoch != epoch_) return Error::none();
     if (up_to_seq > last_seq_) return Error::make(Errc::InvalidArgument, "ack for a frame that was never sent", std::to_string(up_to_seq));
     if (up_to_seq <= acked_) return Error::none();
@@ -516,7 +516,7 @@ Error HqSpool::ack(const std::string& epoch, uint64_t up_to_seq)
 /// @brief Drop everything and start a new epoch.
 Error HqSpool::reset()
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     std::string epoch;
     if (!new_epoch(&epoch)) return Error::make(Errc::Unavailable, "no entropy for a spool epoch", cfg_.dir);
     epoch_ = epoch;
@@ -540,48 +540,56 @@ Error HqSpool::reset()
 /// @brief Save the acknowledged mark.
 Error HqSpool::flush()
 {
-    std::lock_guard<std::mutex> lk(mu_);
+    Work work(*this);
     if (!opened_ || saved_acked_ == acked_) return Error::none();
     return save_state();
 }
 
+/// @brief Let the readers see where the spool stands. Call with mu_ held.
+void HqSpool::publish()
+{
+    Counters now{epoch_, last_seq_, acked_, 0, bytes_, dropped_};
+    for (const Stream* s : {&telemetry_, &protected_})
+        for (const Segment& seg : s->segments) now.pending += seg.waiting.size();
+    std::lock_guard<std::mutex> lk(seen_mu_);
+    seen_ = std::move(now);
+}
+
+/// @brief Where the spool stands.
+HqSpool::Counters HqSpool::counters() const
+{
+    std::lock_guard<std::mutex> lk(seen_mu_);
+    return seen_;
+}
+
 std::string HqSpool::epoch() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return epoch_;
+    return counters().epoch;
 }
 
 uint64_t HqSpool::last_seq() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return last_seq_;
+    return counters().last_seq;
 }
 
 uint64_t HqSpool::acked_seq() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return acked_;
+    return counters().acked;
 }
 
 uint64_t HqSpool::pending() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    uint64_t n = 0;
-    for (const Stream* s : {&telemetry_, &protected_})
-        for (const Segment& seg : s->segments) n += seg.waiting.size();
-    return n;
+    return counters().pending;
 }
 
 uint64_t HqSpool::bytes() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return bytes_;
+    return counters().bytes;
 }
 
 std::array<uint64_t, kSpoolClasses> HqSpool::dropped() const
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return dropped_;
+    return counters().dropped;
 }
 
 /// @brief Short fingerprint of a boot id.

@@ -175,6 +175,7 @@ Error ConfigBackup::commit(const Files& files, const std::string& schema_version
         }
         if (!files.count(origins)) to.remove.push_back(origins);
     }
+    PstStore::Batch all(pst_);
     e = run(to);
     if (e.ok() || !fs_.exists(journal())) return e; // done, or not begun
     Error undo = run(back);
@@ -200,12 +201,10 @@ Error ConfigBackup::run(const Change& c)
 Error ConfigBackup::apply(const Change& c)
 {
     for (const auto& n : c.remove)
-        for (const std::string& f : {pst_.path("system/" + n), AtomicFile::checksum_path(pst_.path("system/" + n)), AtomicFile::backup_path(pst_.path("system/" + n)), AtomicFile::checksum_path(AtomicFile::backup_path(pst_.path("system/" + n)))})
-            if (fs_.exists(f))
-            {
-                Error e = fs_.remove(f, false);
-                if (!e.ok()) return e;
-            }
+    {
+        Error e = pst_.remove_protected("system/" + n);
+        if (!e.ok()) return e;
+    }
     for (const auto& kv : c.write)
     {
         Error e = pst_.write_protected("system/" + kv.first, kv.second);
