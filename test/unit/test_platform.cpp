@@ -208,6 +208,44 @@ TEST(NativeUnits, ControlRunsSystemctlWithoutAShell)
     EXPECT_NE(::stat((dir + "/pwned").c_str(), &st), 0);
 }
 
+/// @brief Health tools are started per disk and hour, not per partition and sampling round.
+TEST(NativeStorage, SamplingDoesNotStartAProcessPerRound)
+{
+    char tpl[] = "/tmp/instr-smart-XXXXXX";
+    const std::string dir = ::mkdtemp(tpl);
+    auto sh = [](const std::string& c) { return ::system(c.c_str()); };
+    ASSERT_EQ(sh("cd " + dir + " && mkdir -p bin dev && for d in mmcblk1 mmcblk1p1 mmcblk1p2 zram0 dm-0 sda sda1 sdb; do mkdir -p sys/class/block/$d; echo 2048 > sys/class/block/$d/size; done"
+                 " && for d in mmcblk1p1 mmcblk1p2 sda1; do echo 1 > sys/class/block/$d/partition; done && touch dev/mmcblk1 dev/mmcblk1p1 dev/mmcblk1p2 dev/zram0 dev/dm-0 dev/sda dev/sda1"), 0);
+    {
+        std::ofstream f(dir + "/bin/smartctl");
+        f << "#!/bin/sh\necho \"$*\" >> " << dir << "/calls\n"
+          << "echo '{\"temperature\":{\"current\":41},\"ata_smart_attributes\":{\"table\":[{\"name\":\"Reallocated_Sector_Ct\",\"raw\":{\"value\":7}}]}}'\n";
+    }
+    ::chmod((dir + "/bin/smartctl").c_str(), 0755);
+    const std::string path = ::getenv("PATH");
+    ::setenv("PATH", (dir + "/bin:" + path).c_str(), 1);
+    NativePlatform plat(dir);
+    plat.set_mutations(true);
+    std::map<std::string, StorageDevice> seen;
+    for (int round = 0; round < 10; ++round)
+    {
+        seen.clear();
+        for (const auto& d : plat.storage_devices()) seen[d.name] = d;
+        ASSERT_EQ(seen.size(), 8u);
+        EXPECT_EQ(seen["sda"].temperature_c, 41) << "round " << round;
+        EXPECT_EQ(seen["sda"].reallocated_sectors, 7u) << "round " << round;
+        EXPECT_TRUE(seen["sda"].smart_available);
+        EXPECT_FALSE(seen["mmcblk1"].smart_available);
+        EXPECT_FALSE(seen["sdb"].smart_available) << "no device node, as in the sandbox of monitord";
+    }
+    ::setenv("PATH", path.c_str(), 1);
+    std::ifstream in(dir + "/calls");
+    std::stringstream calls;
+    calls << in.rdbuf();
+    EXPECT_EQ(calls.str(), "-A -j /dev/sda\n");
+    sh("rm -rf " + dir);
+}
+
 /// @brief SOM and carrier EEPROM contents give serial, revision and board.
 TEST(BoardIdentity, ReadFromTheEepromCopies)
 {

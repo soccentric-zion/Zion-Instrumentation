@@ -29,6 +29,8 @@
  */
 
 #pragma once
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -229,6 +231,15 @@ class NativePlatform : public IPlatform
     /// @brief Enrich a device with SMART / NVMe health where it is exposed.
     /// @param d Device to enrich with SMART/NVMe health.
     void read_smart(StorageDevice* d);
+    /// @brief One answer of smartctl.
+    struct SmartReading
+    {
+        uint64_t bytes = 0; ///< Capacity of the disk that was asked.
+        std::chrono::steady_clock::time_point at; ///< When it was asked.
+        std::string json; ///< The answer; empty when there was none.
+    };
+    std::mutex smart_mu_; ///< Guards smart_.
+    std::map<std::string, SmartReading> smart_; ///< Last answer per disk.
 
     /// @brief Read a file under the sysroot.
     /// @param path File to read under the sysroot.

@@ -44,6 +44,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <fstream>
@@ -1058,6 +1059,10 @@ namespace platform
 // SMART / NVMe health (§5 wear indicators). eMMC exposes life_time in sysfs
 // (already read above); NVMe and SATA need smartctl, which is why this is
 // best-effort and marks smart_available rather than inventing numbers.
+
+/// @brief How long a health reading is used. Wear moves over weeks, and every reading starts a process.
+static constexpr std::chrono::hours kSmartMaxAge{1};
+
 /// @brief Enrich a device with SMART / NVMe health where it is exposed.
 /// @param d Device to enrich with SMART/NVMe health.
 void NativePlatform::read_smart(StorageDevice* d)
@@ -1079,14 +1084,29 @@ void NativePlatform::read_smart(StorageDevice* d)
         }
     }
     if (!apply_enabled()) return; // smartctl is a subprocess: host-safe guard
+    // Only whole SCSI/SATA and NVMe disks answer smartctl: no eMMC or SD card, no
+    // partition, no zram. Without a readable node (PrivateDevices=) it cannot answer either.
+    if (d->kind != "nvme" && d->kind != "sd") return;
+    if (path_exists("/sys/class/block/" + d->name + "/partition")) return;
+    if (::access((sysroot_ + d->device_path).c_str(), R_OK) != 0) return;
 
-    std::string cmd = "smartctl -A -j " + d->device_path + " 2>/dev/null";
-    FILE* p = ::popen(cmd.c_str(), "r");
-    if (!p) return;
     std::string out;
-    char buf[1024];
-    while (std::fgets(buf, sizeof(buf), p)) out += buf;
-    ::pclose(p);
+    {
+        std::lock_guard<std::mutex> lk(smart_mu_);
+        const auto now = std::chrono::steady_clock::now();
+        auto it = smart_.find(d->name);
+        // The size tells a disk that was swapped for another one.
+        if (it == smart_.end() || it->second.bytes != d->bytes || now - it->second.at >= kSmartMaxAge)
+        {
+            SmartReading r;
+            r.bytes = d->bytes;
+            // The exit status is a set of warnings; the answer is what counts.
+            (void)run_process({"smartctl", "-A", "-j", d->device_path}, &r.json);
+            r.at = now;
+            it = smart_.insert_or_assign(d->name, std::move(r)).first;
+        }
+        out = it->second.json;
+    }
     if (out.empty()) return;
     auto j = json_parse(out);
     if (!j.ok() || !(*j).is_object()) return;
