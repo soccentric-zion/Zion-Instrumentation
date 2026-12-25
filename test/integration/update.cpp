@@ -123,6 +123,13 @@ TEST_F(Update, BadCallsAreRefused)
     EXPECT_FALSE(s.action("format-disk").ok());
     EXPECT_FALSE(s.action("install", "../../etc").ok());
     EXPECT_NE(s.action("reboot").message().find("1011"), std::string::npos);
+    {
+        std::lock_guard<std::mutex> lk(device.mu);
+        device.reboot_broken = true;
+    }
+    const std::string failed = s.action("reboot").message();
+    EXPECT_NE(failed.find("[1019] The device could not be restarted"), std::string::npos) << failed;
+    EXPECT_EQ(failed.find("unreachable"), std::string::npos) << failed;
     EXPECT_NE(s.upload(fake_package("2.0.0", 5000, "UNSIGNED")).error().find("signature"), std::string::npos);
     EXPECT_NE(s.upload(fake_package("2.0.0", 900000), 0, 300 * 1024).error().find("256 KiB"), std::string::npos);
     grpc::ClientContext c;

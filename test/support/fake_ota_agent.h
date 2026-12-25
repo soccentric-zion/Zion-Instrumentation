@@ -126,6 +126,7 @@ class FakeOtaAgent final : public agent_pb::Ota::Service
     std::string fail_install;                    ///< Non-empty: the install ends with this error.
     bool hold_install = false;                   ///< The install stays at 50 %.
     std::string installing_version;              ///< Version going into the other slot.
+    bool reboot_broken = false;                  ///< Reboot answers 1019, as when systemd refused the last one.
     int reboots = 0;                             ///< Reboot calls accepted.
     std::atomic<bool> stopping{false};           ///< Server is going down.
 
@@ -270,6 +271,7 @@ class FakeOtaAgent final : public agent_pb::Ota::Service
     grpc::Status Reboot(grpc::ServerContext*, const agent_pb::RebootRequest*, agent_pb::RebootResponse* r) override
     {
         std::lock_guard<std::mutex> lk(mu);
+        if (reboot_broken) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "[1019] The device could not be restarted.");
         if (phase != agent_pb::PHASE_DONE_AWAITING_REBOOT) return refuse(1011, "nothing installed");
         ++reboots;
         r->set_scheduled(true);

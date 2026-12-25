@@ -63,10 +63,14 @@ Error to_error(const grpc::Status& s, const char* what)
     case 1011:                                    // nothing to reboot into
     case 1012:                                    // not the running slot
     case 1013: e = Errc::Busy; break;             // health check failing
-    case 1009: e = Errc::Io; break;               // swupdate failed
+    case 1009:                                    // swupdate failed
+    case 1016:                                    // refused by the package's own checks
+    case 1017:                                    // written, not activated
+    case 1019: e = Errc::Io; break;               // the restart failed
     case 1010: e = Errc::Corrupt; break;          // checksum
     case 1014: e = Errc::InvalidArgument; break;  // bad upload
     case 1015: e = Errc::NotFound; break;         // no such package
+    case 1018: e = Errc::Unavailable; break;      // swupdate does not answer
     default:
         switch (s.error_code())
         {
@@ -78,7 +82,8 @@ Error to_error(const grpc::Status& s, const char* what)
         default: break;
         }
     }
-    if (e == Errc::Unavailable) return Error::make(e, "OTA agent unreachable: " + m, what);
+    // A message with a code is the agent's own answer, so the agent was reached.
+    if (e == Errc::Unavailable && code == 0) return Error::make(e, "OTA agent unreachable: " + m, what);
     return Error::make(e, m, what);
 }
 
