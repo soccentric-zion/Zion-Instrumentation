@@ -61,6 +61,8 @@ NativePlatform::NativePlatform(std::string sysroot) : sysroot_(std::move(sysroot
 {
 }
 
+static Result<std::vector<std::string>> read_journal_once(const std::string& unit, size_t max_lines);
+
 /// @brief Close the kmsg descriptor.
 NativePlatform::~NativePlatform()
 {
@@ -736,7 +738,7 @@ Result<std::vector<std::string>> NativePlatform::kernel_log_lines(bool from_star
         {
             // /proc/kmsg is unreadable unprivileged; the journal carries the same
             // kernel messages, so fall back rather than losing the boot window.
-            return journal_lines("kernel", 100000);
+            return read_journal_once("kernel", 100000);
         }
         read_kmsg_into(fd, &out, 200000);
         ::close(fd);
@@ -796,7 +798,35 @@ void NativePlatform::read_kmsg_into(int fd, std::vector<std::string>* out, int m
     }
 }
 
+/// @brief The journalctl call for a unit's last lines.
+/// @param unit Unit name; "kernel" is the kernel's own messages, not a unit.
+/// @param max_lines Lines asked for.
+/// @return Program and arguments.
+static std::vector<std::string> journal_command(const std::string& unit, size_t max_lines)
+{
+    return {"journalctl", "-q", "-n", std::to_string(max_lines), "--no-pager", "-o", "short", unit == "kernel" ? "-k" : "--unit=" + unit};
+}
+
+/// @brief One reading of the journal, by a program that ends.
+/// @param unit Unit whose journal to read.
+/// @param max_lines Maximum lines returned.
+/// @return Log lines, empty where there is no journal.
+static Result<std::vector<std::string>> read_journal_once(const std::string& unit, size_t max_lines)
+{
+    std::vector<std::string> out;
+    std::string text;
+    if (run_process(journal_command(unit, max_lines), &text) != 0) return Result<std::vector<std::string>>::good({});
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) out.push_back(line);
+    return Result<std::vector<std::string>>::good(std::move(out));
+}
+
 /// @brief Application log sink / journal access for LogManager.
+///
+/// LogManager asks every two seconds. Starting journalctl each time costs far
+/// more than the lines do, so one keeps following each unit and its last lines
+/// are kept here. The first call only starts it: its lines come with the next one.
 /// @param unit Unit whose journal to read.
 /// @param max_lines Maximum lines returned.
 /// @return Log lines, or an error.
@@ -805,17 +835,28 @@ Result<std::vector<std::string>> NativePlatform::journal_lines(const std::string
     // Reading the journal is an observation, not a mutation: it must work on a
     // real device regardless of the mutation switches, or LogManager collects
     // nothing (§7.7). journalctl simply yields nothing where it is absent.
-    std::vector<std::string> argv = {"journalctl", "-n", std::to_string(max_lines), "--no-pager", "-o", "short"};
-    // "kernel" is the kernel's own messages, not a unit.
-    if (unit == "kernel") { argv.push_back("-k"); }
-    else { argv.push_back("--unit=" + unit); }
-    std::string text;
-    if (run_process(argv, &text) != 0) return Result<std::vector<std::string>>::good({});
-    std::vector<std::string> out;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) out.push_back(line);
-    return Result<std::vector<std::string>>::good(std::move(out));
+    std::lock_guard<std::mutex> lk(journal_mu_);
+    const auto now = std::chrono::steady_clock::now();
+    // A unit nobody asks for any more left the configuration.
+    for (auto it = journals_.begin(); it != journals_.end();) it = it->first != unit && now - it->second.asked > std::chrono::minutes(1) ? journals_.erase(it) : std::next(it);
+
+    JournalFollow& f = journals_[unit];
+    f.asked = now;
+    if (!f.process && (f.started == std::chrono::steady_clock::time_point{} || now - f.started >= std::chrono::seconds(30)))
+    {
+        auto argv = journal_command(unit, max_lines);
+        argv.push_back("--follow");
+        // Following alone shows this boot only; the last lines before a crash are in the one before.
+        if (unit != "kernel") argv.push_back("--merge");
+        f.lines.clear(); // it begins with the last lines again
+        f.started = now;
+        f.process = std::make_unique<FollowedProcess>(argv);
+    }
+    std::vector<std::string> fresh;
+    if (f.process && !f.process->read_lines(&fresh)) f.process.reset();
+    for (auto& l : fresh) f.lines.push_back(std::move(l));
+    while (f.lines.size() > max_lines) f.lines.pop_front();
+    return Result<std::vector<std::string>>::good({f.lines.begin(), f.lines.end()});
 }
 
 } // namespace platform

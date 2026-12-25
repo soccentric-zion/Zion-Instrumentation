@@ -22,6 +22,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/wait.h>
 
 #include <cstdlib>
 #include <fstream>
@@ -244,6 +245,52 @@ TEST(NativeStorage, SamplingDoesNotStartAProcessPerRound)
     calls << in.rdbuf();
     EXPECT_EQ(calls.str(), "-A -j /dev/sda\n");
     sh("rm -rf " + dir);
+}
+
+/// @brief One journalctl follows a unit for all rounds; new lines arrive, a broken one is not started in each round.
+TEST(NativeJournal, ReadingDoesNotStartAProcessPerRound)
+{
+    char tpl[] = "/tmp/instr-journal-XXXXXX";
+    const std::string dir = ::mkdtemp(tpl);
+    {
+        std::ofstream f(dir + "/journalctl");
+        f << "#!/bin/sh\necho \"$*\" >> " << dir << "/calls\ncase \"$*\" in *broken*) exit 1;; esac\nexec tail -n +1 -f " << dir << "/journal\n";
+    }
+    ::chmod((dir + "/journalctl").c_str(), 0755);
+    std::ofstream(dir + "/journal") << "one\ntwo\n";
+    const std::string path = ::getenv("PATH");
+    ::setenv("PATH", (dir + ":" + path).c_str(), 1);
+    {
+        NativePlatform plat("");
+        auto until = [&](const std::vector<std::string>& want) {
+            std::vector<std::string> got;
+            for (int i = 0; i < 500 && got != want; ++i)
+            {
+                got = *plat.journal_lines("a; touch " + dir + "/pwned", 3);
+                ::usleep(10000);
+            }
+            return got;
+        };
+        EXPECT_EQ(until({"one", "two"}), (std::vector<std::string>{"one", "two"}));
+        std::ofstream(dir + "/journal", std::ios::app) << "three\nfour\nhal" << std::flush;
+        EXPECT_EQ(until({"two", "three", "four"}), (std::vector<std::string>{"two", "three", "four"}));
+        std::ofstream(dir + "/journal", std::ios::app) << "f\n" << std::flush;
+        EXPECT_EQ(until({"three", "four", "half"}), (std::vector<std::string>{"three", "four", "half"}));
+        for (int i = 0; i < 20; ++i)
+        {
+            EXPECT_TRUE(plat.journal_lines("broken", 3)->empty());
+            ::usleep(5000);
+        }
+    }
+    ::setenv("PATH", path.c_str(), 1);
+    std::ifstream in(dir + "/calls");
+    std::stringstream calls;
+    calls << in.rdbuf();
+    EXPECT_EQ(calls.str(), "-q -n 3 --no-pager -o short --unit=a; touch " + dir + "/pwned --follow --merge\n-q -n 3 --no-pager -o short --unit=broken --follow --merge\n");
+    struct stat st;
+    EXPECT_NE(::stat((dir + "/pwned").c_str(), &st), 0);
+    EXPECT_LT(::waitpid(-1, nullptr, WNOHANG), 0) << "the followers end with the platform";
+    EXPECT_EQ(::system(("rm -rf " + dir).c_str()), 0);
 }
 
 /// @brief SOM and carrier EEPROM contents give serial, revision and board.

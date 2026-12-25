@@ -30,11 +30,14 @@
 
 #pragma once
 #include <chrono>
+#include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 
 #include "instr/common/json.h"
+#include "instr/common/process.h"
 #include "instr/platform/platform.h"
 
 namespace instr
@@ -227,6 +230,17 @@ class NativePlatform : public IPlatform
     static void read_kmsg_into(int fd, std::vector<std::string>* out, int max_lines);
     std::mutex kmsg_mu_; ///< Serialises /dev/kmsg follow access.
     int kmsg_follow_fd_ = -1; ///< Long-lived /dev/kmsg descriptor (-1 closed).
+
+    /// @brief The journal of one unit, followed by a journalctl that keeps running.
+    struct JournalFollow
+    {
+        std::unique_ptr<FollowedProcess> process; ///< Null when it ended; started again after a pause.
+        std::chrono::steady_clock::time_point started; ///< Last start.
+        std::chrono::steady_clock::time_point asked; ///< Last call for this unit.
+        std::deque<std::string> lines; ///< The last lines.
+    };
+    std::mutex journal_mu_; ///< Guards journals_.
+    std::map<std::string, JournalFollow> journals_; ///< Followed units.
 
     /// @brief Enrich a device with SMART / NVMe health where it is exposed.
     /// @param d Device to enrich with SMART/NVMe health.
