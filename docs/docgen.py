@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """docgen — generated interface reference from the .proto definitions and
 YAML schemas so documentation cannot drift (REQ §14)."""
-import os, re, sys, glob
+import glob, json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROTO = os.path.join(ROOT, "proto")
@@ -20,7 +20,7 @@ def parse_proto(path):
         for r in re.finditer(r"rpc\s+(\w+)\s*\(([^)]*)\)\s*returns\s*\((stream\s+)?([^)]*)\)", body):
             streaming = "server-stream" if r.group(3) else "unary"
             if "stream " in r.group(2):
-                streaming = "client-stream"
+                streaming = "bidirectional" if r.group(3) else "client-stream"
             rpcs.append((r.group(1), r.group(2).strip(), r.group(4).replace("stream", "").strip(), streaming))
         services.append((svc, rpcs))
     messages = re.findall(r"^message\s+(\w+)", text, re.M)
@@ -50,8 +50,9 @@ def main():
     out.append("")
     for path in sorted(glob.glob(os.path.join(SCHEMAS, "*.json"))):
         base = os.path.basename(path)
-        title = re.search(r'"title":\s*"([^"]+)"', open(path).read())
-        out.append(f"- `{base}` — {title.group(1) if title else ''}")
+        with open(path, encoding="utf-8") as f:
+            title = json.load(f).get("title", "")
+        out.append(f"- `{base}` — {title}")
     out.append("")
     out.append("## Ctrl sockets")
     out.append("")

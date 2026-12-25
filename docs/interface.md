@@ -11,7 +11,7 @@ Messages: `AlarmEvent`, `ActiveAlarm`, `AlarmSpokeFrame`, `AlarmHubFrame`
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream AlarmSpokeFrame` | `AlarmHubFrame` | client-stream |
+| `Channel` | `stream AlarmSpokeFrame` | `AlarmHubFrame` | bidirectional |
 
 ## backup.proto (package `instr.backup`)
 
@@ -22,7 +22,7 @@ Messages: `BackupEvent`, `RestorePreviewEntry`, `BackupSpokeFrame`, `BackupHubFr
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream BackupSpokeFrame` | `BackupHubFrame` | client-stream |
+| `Channel` | `stream BackupSpokeFrame` | `BackupHubFrame` | bidirectional |
 | `Snapshot` | `SnapshotRequest` | `SnapshotReply` | unary |
 | `CommitRestore` | `CommitRestoreRequest` | `common.Ack` | unary |
 
@@ -39,7 +39,7 @@ Messages: `FaultEvent`, `FaultStats`, `FaultSpokeFrame`, `FaultHubFrame`
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream FaultSpokeFrame` | `FaultHubFrame` | client-stream |
+| `Channel` | `stream FaultSpokeFrame` | `FaultHubFrame` | bidirectional |
 
 ## hardware.proto (package `instr.hardware`)
 
@@ -50,7 +50,7 @@ Messages: `HealthCheckResult`, `DeviceInfo`, `HardwareSpokeFrame`, `HardwareHubF
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream HardwareSpokeFrame` | `HardwareHubFrame` | client-stream |
+| `Channel` | `stream HardwareSpokeFrame` | `HardwareHubFrame` | bidirectional |
 
 ## istate.proto (package `instr.istate`)
 
@@ -102,7 +102,7 @@ Messages: `TailLine`, `BundleHandle`, `CrashReport`, `LogSpokeFrame`, `LogHubFra
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream LogSpokeFrame` | `LogHubFrame` | client-stream |
+| `Channel` | `stream LogSpokeFrame` | `LogHubFrame` | bidirectional |
 
 ## monitord.proto (package `instr.monitord`)
 
@@ -113,7 +113,7 @@ Messages: `Sample`, `WearProjection`, `MonitorStatus`, `MonitorSpokeFrame`, `Mon
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream MonitorSpokeFrame` | `MonitorHubFrame` | client-stream |
+| `Channel` | `stream MonitorSpokeFrame` | `MonitorHubFrame` | bidirectional |
 
 ## networkd.proto (package `instr.networkd`)
 
@@ -124,7 +124,7 @@ Messages: `InterfaceInfo`, `ConnectivityState`, `TunnelState`, `TimeState`, `Rem
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream NetworkSpokeFrame` | `NetworkHubFrame` | client-stream |
+| `Channel` | `stream NetworkSpokeFrame` | `NetworkHubFrame` | bidirectional |
 
 ## ota.proto (package `instr.ota`)
 
@@ -135,7 +135,7 @@ Messages: `OtaEvent`, `OtaStatus`, `OtaSpokeFrame`, `OtaHubFrame`, `PackageReque
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream OtaSpokeFrame` | `OtaHubFrame` | client-stream |
+| `Channel` | `stream OtaSpokeFrame` | `OtaHubFrame` | bidirectional |
 | `FetchPackage` | `PackageRequest` | `PackageData` | server-stream |
 
 ## telemetry.proto (package `instr.telemetry`)
@@ -147,26 +147,26 @@ Messages: `HealthScore`, `TelemetryRecord`, `TelemetryBatch`, `TelemetrySpokeFra
 | RPC | request | response | streaming |
 |-----|---------|----------|-----------|
 | `Register` | `common.RegistrationRequest` | `common.RegistrationReply` | unary |
-| `Channel` | `stream TelemetrySpokeFrame` | `TelemetryHubFrame` | client-stream |
+| `Channel` | `stream TelemetrySpokeFrame` | `TelemetryHubFrame` | bidirectional |
 
 ## YAML Schemas
 
 - `alarm-catalog.schema.json` — Master alarm catalog (REQ §8)
-- `alarms.schema.json` — alarms configuration (REQ \u00a77.6)
-- `backup.schema.json` — backup configuration (REQ \u00a77.10)
+- `alarms.schema.json` — alarms configuration (REQ §7.6)
+- `backup.schema.json` — backup configuration (REQ §7.10)
 - `capability.schema.json` — Capability manifest (REQ §5.1): honest reporting of what exists
 - `devices.schema.json` — Board device descriptor (REQ §5.1)
 - `fault-rules.schema.json` — Kernel-log anomaly signature rule set (REQ §7.5)
-- `faults.schema.json` — faults configuration (REQ \u00a77.5)
-- `hardware.schema.json` — hardware configuration (REQ \u00a77.4)
+- `faults.schema.json` — faults configuration (REQ §7.5)
+- `hardware.schema.json` — hardware configuration (REQ §7.4)
 - `istate-time-policy.schema.json` — Time policy (REQ §7.1: istate owns policy, networkd applies)
-- `istate.schema.json` — istate configuration (REQ \u00a77.1)
-- `logmanager.schema.json` — logmanager configuration (REQ \u00a77.7)
-- `monitord.schema.json` — monitord configuration (REQ \u00a77.3)
+- `istate.schema.json` — istate configuration (REQ §7.1)
+- `logmanager.schema.json` — logmanager configuration (REQ §7.7)
+- `monitord.schema.json` — monitord configuration (REQ §7.3)
 - `networkd.schema.json` — networkd configuration (REQ §7.2)
-- `ota.schema.json` — ota configuration (REQ \u00a77.9)
+- `ota.schema.json` — ota configuration (REQ §7.9)
 - `resource-profile.schema.json` — Resource profile: sampling, retention, budgets by platform class (REQ §5.1)
-- `telemetry.schema.json` — telemetry configuration (REQ \u00a77.8)
+- `telemetry.schema.json` — telemetry configuration (REQ §7.8)
 
 ## Ctrl sockets
 
