@@ -309,8 +309,15 @@ std::string AlarmManager::active_json() const
 /// @brief Persist the active table atomically.
 Error AlarmManager::save()
 {
-    std::lock_guard<std::mutex> lk(mu_);
-    return fs_.write(db_path_, active_json());
+    // One write at a time, each with the table as it is by then; nobody who
+    // raises, clears or lists alarms waits for the disk.
+    std::lock_guard<std::mutex> one(file_mu_);
+    std::string table;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        table = active_json();
+    }
+    return fs_.write(db_path_, table);
 }
 
 /// @brief Load the active table (tolerates a missing file: nothing active).

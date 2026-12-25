@@ -254,6 +254,7 @@ class AlarmManager
     IFileSystem& fs_; ///< Storage backend.
     std::string db_path_; ///< Active-alarm database path.
     TimeSource& ts_; ///< Clock for stamps.
+    std::mutex file_mu_; ///< One save() at a time; taken before mu_.
     mutable std::mutex mu_; ///< Guards everything below: ctrl, istate channel and sweep threads all use it.
     std::vector<AlarmRecord> active_; ///< Active alarm table.
     std::vector<EscalationRule> escalation_; ///< Escalation rules.

@@ -28,6 +28,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+
+#include "../../../test/support/slow_fs.h"
 #include "instr/alarms/domain.h"
 #include "instr/common/filesystem.h"
 
@@ -276,4 +279,23 @@ TEST(AlarmsCorrelation, X733CorrelatedNotificationsCarried)
     ASSERT_TRUE(ev.ok());
     ASSERT_EQ(f.mgr.active()[0].correlated.size(), 1u);
     EXPECT_EQ(f.mgr.active()[0].correlated[0], 0x50510001u); // kernel fault correlated
+}
+
+/// @brief While a system update keeps the card busy, saving the table holds up nobody who asks for it.
+TEST(AlarmsPersistence, ListDoesNotWaitForTheDisk)
+{
+    instr_test::SlowFs fs;
+    ManualTimeSource ts;
+    char dir[] = "/tmp/instr-alarms-XXXXXX";
+    ASSERT_NE(::mkdtemp(dir), nullptr);
+    AlarmManager mgr{fs, std::string(dir) + "/active.db", ts};
+    fs.delay_ms = 1000;
+    std::thread writer([&] { EXPECT_TRUE(mgr.save().ok()); });
+    while (fs.slowed == 0) std::this_thread::yield();
+    const auto t = std::chrono::steady_clock::now();
+    EXPECT_EQ(mgr.active_table_json(), "[]");
+    EXPECT_LT(std::chrono::steady_clock::now() - t, std::chrono::milliseconds(500));
+    writer.join();
+    fs.delay_ms = 0;
+    (void)fs.remove(dir, true);
 }
