@@ -68,6 +68,7 @@ CommandTable build_istate_table(IstateCore* core)
                {
                    // only caller-settable origins are local/app; hq requires signature
                    if (*o == Origin::Hq) return CommandResult::err(Errc::SignatureInvalid, "HQ config must arrive via apply_signed");
+                   if (*o == Origin::Default) return CommandResult::err(Errc::InvalidArgument, "only a release sets defaults; use local or app");
                }
                else { return CommandResult::from_error(o.error); }
                auto r = core->config_service().set(daemon, (*a).get_string("yaml"), *o, (*a).get_bool("force"));

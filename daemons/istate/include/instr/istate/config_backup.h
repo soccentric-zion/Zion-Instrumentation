@@ -82,6 +82,11 @@ class ConfigBackup
     /// @param schema_version Schema version they were written under.
     /// @return ok(), or why nothing was changed.
     Error commit(const Files& files, const std::string& schema_version);
+    /// @brief Bring files written by another release up to this one's defaults (ConfigDocument::merge_release).
+    /// @param files Files from a checked archive.
+    /// @param defaults Default YAML per daemon.
+    /// @return The files; one that cannot be read stays as it is, for documents() to refuse.
+    Files carried_over(Files files, const std::map<std::string, std::string>& defaults) const;
     /// @brief The configuration documents among some files.
     /// @param files Files from a checked archive.
     /// @return The documents by daemon, or what is wrong with the files.

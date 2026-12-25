@@ -173,6 +173,31 @@ std::string ConfigService::drift_report_json(const std::string& daemon) const
     return j.dump();
 }
 
+/// @brief Check a document against a schema.
+/// @param rules The schema; empty accepts everything.
+/// @param doc The document.
+/// @return One line per problem.
+static std::vector<std::string> violations(const JValue& rules, const JValue& doc)
+{
+    std::vector<JsonValidator::Issue> issues;
+    std::vector<std::string> out;
+    if (rules.size() > 0 && !JsonValidator::validate(rules, doc, &issues))
+        for (const auto& is : issues) out.push_back("[" + is.path + "] " + is.message);
+    return out;
+}
+
+/// @copydoc problems
+std::vector<std::string> ConfigService::problems(const std::string& daemon, const ConfigDocument& doc) const
+{
+    auto whole = json_from_yaml_text(doc.to_yaml());
+    if (!whole.ok()) return {whole.error.str()};
+    auto schema = schemas_.find(daemon);
+    auto out = schema != schemas_.end() && schema->second.is_object() ? violations(schema->second, *whole) : std::vector<std::string>{};
+    auto rules = validators_.find(daemon);
+    if (out.empty() && rules != validators_.end()) out = rules->second(*whole);
+    return out;
+}
+
 /// @brief Merge a document over the one in force and check the outcome.
 /// @param daemon Target daemon.
 /// @param yaml_text Incoming YAML; may hold a part only.
@@ -200,28 +225,17 @@ Result<ConfigDocument> ConfigService::merge(const std::string& daemon, const std
         for (const auto& p : problems) text += " " + p + ";";
         return Result<ConfigDocument>::fail(Errc::InvalidArgument, text);
     };
-    auto violations = [](const JValue& rules, const JValue& doc) {
-        std::vector<JsonValidator::Issue> issues;
-        std::vector<std::string> out;
-        if (rules.size() > 0 && !JsonValidator::validate(rules, doc, &issues))
-            for (const auto& is : issues) out.push_back("[" + is.path + "] " + is.message);
-        return out;
-    };
     auto parsed = json_from_yaml_text(yaml_text);
     if (!parsed.ok()) return Result<ConfigDocument>::fail(parsed.error);
-    auto problems = violations(partial, *parsed);
-    if (!problems.empty()) return refused(problems);
+    auto wrong = violations(partial, *parsed);
+    if (!wrong.empty()) return refused(wrong);
     auto incoming = ConfigDocument::parse(yaml_text, JValue::object(), daemon);
     if (!incoming.ok()) return incoming;
     // Without a document in force everything comes from the caller.
     ConfigDocument merged = current ? *current : ConfigDocument::empty();
     *rejected = merged.merge_from(*incoming, origin, force);
-    auto whole = json_from_yaml_text(merged.to_yaml());
-    if (!whole.ok()) return Result<ConfigDocument>::fail(whole.error);
-    problems = violations(schema, *whole);
-    auto rules = validators_.find(daemon);
-    if (problems.empty() && rules != validators_.end()) problems = rules->second(*whole);
-    if (!problems.empty()) return refused(problems);
+    wrong = problems(daemon, merged);
+    if (!wrong.empty()) return refused(wrong);
     return Result<ConfigDocument>::good(std::move(merged));
 }
 

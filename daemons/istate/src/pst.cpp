@@ -23,6 +23,8 @@
 
 #include "instr/istate/pst.h"
 
+#include "instr/common/crypto.h"
+
 #include <algorithm>
 
 namespace instr
@@ -35,6 +37,32 @@ namespace istate
 bool daemon_name(const std::string& name)
 {
     return !name.empty() && name.size() <= 32 && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos;
+}
+
+/// @brief Where merged_defaults() is kept. A reset removes it with the documents.
+static constexpr const char* kMergedDefaults = "system/.defaults";
+
+/// @copydoc defaults_fingerprint
+std::string defaults_fingerprint(const std::map<std::string, std::string>& defaults)
+{
+    std::string all;
+    for (const auto& kv : defaults) all += kv.first + " " + std::to_string(kv.second.size()) + "\n" + kv.second;
+    return crypto::sha256(all).hex();
+}
+
+/// @copydoc read_document
+Result<ConfigDocument> read_document(const std::string& yaml, const std::string* origins, const std::string& source)
+{
+    auto doc = ConfigDocument::parse(yaml, JValue::object(), source);
+    if (!doc.ok()) return doc;
+    if (origins) { (*doc).load_origins_yaml(*origins); }
+    else
+    {
+        // The header of every defaults file. to_yaml() writes no comments.
+        const std::string first = yaml.substr(0, yaml.find('\n'));
+        if (first.rfind("# ", 0) != 0 || first.find(" configuration (defaults") == std::string::npos) (*doc).load_origins_yaml("{}");
+    }
+    return doc;
 }
 
 /// @copydoc drop_retired_settings
@@ -149,10 +177,15 @@ Error PstStore::seed_defaults(const std::map<std::string, std::string>& daemon_d
     {
         std::string dir = path("system/" + kv.first);
         fs_.mkdirs(dir);
-        Error e = write_protected("system/" + kv.first + "/config.yaml", kv.second);
+        auto doc = ConfigDocument::parse(kv.second, JValue::object(), "defaults/" + kv.first);
+        if (!doc.ok()) return doc.error;
+        Error e = write_protected("system/" + kv.first + "/origins.yaml", (*doc).origins_to_yaml());
+        if (e.ok()) e = write_protected("system/" + kv.first + "/config.yaml", kv.second);
         if (!e.ok()) return e;
     }
-    if (!fs_.exists(path("system/.schema-version"))) return set_schema_version("1");
+    if (Error e = set_merged_defaults(defaults_fingerprint(daemon_default_yaml)); !e.ok()) return e;
+    // Last: without it the next start seeds again.
+    if (!fs_.exists(path("system/.schema-version"))) return set_schema_version(kConfigSchemaVersion);
     return Error::none();
 }
 
@@ -164,16 +197,15 @@ Result<ConfigDocument> PstStore::load_config(const std::string& daemon) const
     if (!daemon_name(daemon)) return Result<ConfigDocument>::fail(Errc::InvalidArgument, "unknown daemon");
     auto text = read_protected("system/" + daemon + "/config.yaml");
     if (!text.ok()) return Result<ConfigDocument>::fail(text.error);
-    // Origins sidecar.
-    auto origins_txt = fs_.read(path("system/" + daemon + "/origins.yaml"));
+    const std::string sidecar = "system/" + daemon + "/origins.yaml";
+    auto origins = read_protected(sidecar);
+    // One that is there and cannot be read is not the same as none.
+    const bool lost = !origins.ok() && (exists(sidecar) || exists(sidecar + ".bak") || exists(sidecar + ".checksum"));
+    const std::string none;
     // Schema validation happens in the config service (daemon-specific schema);
     // here we parse raw.
-    auto j = json_from_yaml_text(*text);
-    if (!j.ok()) return Result<ConfigDocument>::fail(j.error);
-    ConfigDocument doc;
-    auto parsed = ConfigDocument::parse(*text, JValue::object(), "system/" + daemon + "/config.yaml");
+    auto parsed = read_document(*text, origins.ok() ? &*origins : lost ? &none : nullptr, "system/" + daemon + "/config.yaml");
     if (!parsed.ok()) return parsed;
-    if (origins_txt.ok()) (*parsed).load_origins_yaml(*origins_txt);
     drop_retired_settings(daemon, &*parsed);
     return parsed;
 }
@@ -257,9 +289,10 @@ Error PstStore::save_config(const std::string& daemon, const ConfigDocument& doc
     if (!daemon_name(daemon)) return Error::make(Errc::InvalidArgument, "unknown daemon", "config");
     Batch both(*this);
     fs_.mkdirs(path("system/" + daemon));
-    Error e = write_protected("system/" + daemon + "/config.yaml", doc.to_yaml());
+    // Origins first: a power cut in between must not leave an edit that looks like a default.
+    Error e = write_protected("system/" + daemon + "/origins.yaml", doc.origins_to_yaml());
     if (!e.ok()) return e;
-    return write_protected("system/" + daemon + "/origins.yaml", doc.origins_to_yaml());
+    return write_protected("system/" + daemon + "/config.yaml", doc.to_yaml());
 }
 
 /// @brief Read a protected file with .bak fallback.
@@ -322,33 +355,17 @@ Error PstStore::set_schema_version(const std::string& v)
     return e;
 }
 
-/// @brief Merge a release's defaults, preserving existing values by origin.
-/// @param new_defaults Release default YAML per daemon.
-/// @return The added paths.
-std::vector<std::string> PstStore::migrate(const std::map<std::string, std::string>& new_defaults)
+/// @copydoc merged_defaults
+std::string PstStore::merged_defaults() const
 {
-    std::vector<std::string> added;
-    Batch all(*this);
-    for (const auto& kv : new_defaults)
-    {
-        std::string cfg_path = "system/" + kv.first + "/config.yaml";
-        ConfigDocument existing;
-        if (fs_.exists(path(cfg_path)))
-        {
-            // load_config, not a bare parse: it also reads the origins sidecar.
-            // Parsing the YAML alone drops every origin to default, so after one
-            // update an operator's edits would look like shipped defaults and the
-            // next HQ push would be free to overwrite them (§9).
-            auto cur = load_config(kv.first);
-            if (cur.ok()) existing = *cur;
-        }
-        auto defaults = ConfigDocument::parse(kv.second, JValue::object(), "defaults/" + kv.first);
-        if (!defaults.ok()) continue;
-        auto added_paths = existing.merge_release(*defaults);
-        for (const auto& p : added_paths) added.push_back(kv.first + "/" + p);
-        if (!added_paths.empty()) save_config(kv.first, existing);
-    }
-    return added;
+    auto text = read_protected(kMergedDefaults);
+    return text.ok() ? *text : "";
+}
+
+/// @copydoc set_merged_defaults
+Error PstStore::set_merged_defaults(const std::string& fingerprint)
+{
+    return write_protected(kMergedDefaults, fingerprint);
 }
 
 /// @copydoc order_system_reset

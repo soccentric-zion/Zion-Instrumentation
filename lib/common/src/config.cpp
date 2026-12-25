@@ -263,6 +263,7 @@ void ConfigDocument::set(const std::string& dot_path, const std::string& scalar,
 {
     values_[dot_path] = scalar;
     origins_[dot_path] = origin;
+    unknown_.erase(dot_path);
     strings_.erase(dot_path);
     // Clear a stale list marker when a scalar replaces a list.
     values_.erase(dot_path + ".__count");
@@ -317,6 +318,7 @@ std::vector<std::string> ConfigDocument::merge_from(const ConfigDocument& incomi
     auto take = [&](const std::string& key, const std::string& value) {
         values_[key] = value;
         origins_[key] = in_origin;
+        unknown_.erase(key);
         if (incoming.strings_.count(key))
             strings_.insert(key);
         else
@@ -359,35 +361,73 @@ void ConfigDocument::erase_subtree(const std::string& dot_path)
     for (auto it = values_.lower_bound(prefix); it != values_.end() && it->first.rfind(prefix, 0) == 0;)
     {
         origins_.erase(it->first);
+        unknown_.erase(it->first);
         strings_.erase(it->first);
         it = values_.erase(it);
     }
 }
 
-/// @brief Release merge: add keys that are missing entirely (new defaults).
-///
-/// Every existing value is kept.
-///
+/// @brief Release merge: what nobody ever set follows the release, everything else stays.
 /// @param defaults Release defaults to merge in.
-/// @return The added dot-paths.
-std::vector<std::string> ConfigDocument::merge_release(const ConfigDocument& defaults)
+/// @return What changed.
+ConfigDocument::ReleaseChanges ConfigDocument::merge_release(const ConfigDocument& defaults)
 {
-    std::vector<std::string> added;
-    const std::map<std::string, std::string> before = values_;
-    for (const auto& kv : defaults.values_)
-    {
-        // A list the device already has is complete as it is.
-        const std::string list = outermost_list(defaults.values_, kv.first);
-        if (!list.empty() && (before.count(list) || before.count(list + ".__count"))) continue;
-        if (!values_.count(kv.first))
+    // One setting: a scalar, or a whole list with all its keys.
+    using Settings = std::map<std::string, std::vector<std::string>>;
+    const auto settings = [](const ConfigDocument& doc) {
+        Settings out;
+        for (const auto& kv : doc.values_)
         {
-            if (defaults.strings_.count(kv.first)) strings_.insert(kv.first);
-            values_[kv.first] = kv.second;
-            origins_[kv.first] = Origin::Default;
-            added.push_back(kv.first);
+            const std::string list = outermost_list(doc.values_, kv.first);
+            out[list.empty() ? kv.first : list].push_back(kv.first);
+        }
+        return out;
+    };
+    const auto same = [&](const std::vector<std::string>& mine, const std::vector<std::string>& theirs) {
+        if (mine != theirs) return false;
+        for (const auto& k : mine)
+            if (values_.at(k) != defaults.values_.at(k) || strings_.count(k) != defaults.strings_.count(k)) return false;
+        return true;
+    };
+    const Settings mine = settings(*this), theirs = settings(defaults);
+    ReleaseChanges out;
+    std::set<std::string> kept;
+    for (const auto& m : mine)
+    {
+        bool untouched = true;
+        for (const auto& k : m.second)
+            if (origin_of(k) != Origin::Default || unknown_.count(k)) untouched = false;
+        const auto t = theirs.find(m.first);
+        if (!untouched || (t != theirs.end() && same(m.second, t->second)))
+        {
+            kept.insert(m.first);
+            continue;
+        }
+        (t == theirs.end() ? out.dropped : out.changed).push_back(m.first);
+        for (const auto& k : m.second)
+        {
+            values_.erase(k);
+            origins_.erase(k);
+            strings_.erase(k);
         }
     }
-    return added;
+    for (const auto& t : theirs)
+    {
+        // A kept setting excludes the ones above and below it: a release may
+        // have turned a value into a group of values, or the other way round.
+        bool taken = false;
+        for (const auto& k : kept)
+            if (k == t.first || k.rfind(t.first + ".", 0) == 0 || t.first.rfind(k + ".", 0) == 0) taken = true;
+        if (taken) continue;
+        if (!mine.count(t.first)) out.added.push_back(t.first);
+        for (const auto& k : t.second)
+        {
+            values_[k] = defaults.values_.at(k);
+            origins_[k] = Origin::Default;
+            if (defaults.strings_.count(k)) strings_.insert(k);
+        }
+    }
+    return out;
 }
 
 /// @copydoc drop
@@ -399,6 +439,7 @@ void ConfigDocument::drop(const std::string& key)
     prune(values_, [](const auto& kv) -> const std::string& { return kv.first; });
     prune(origins_, [](const auto& kv) -> const std::string& { return kv.first; });
     prune(strings_, [](const std::string& s) -> const std::string& { return s; });
+    prune(unknown_, [](const std::string& s) -> const std::string& { return s; });
 }
 
 /// @brief System reset: drop everything except origin=Default entries (REQ §6.1).
@@ -650,7 +691,9 @@ std::string ConfigDocument::to_yaml() const
 std::string ConfigDocument::origins_to_yaml() const
 {
     std::string out;
-    for (const auto& kv : origins_) out += kv.first + ": " + origin_name(kv.second) + "\n";
+    for (const auto& kv : origins_)
+        if (!unknown_.count(kv.first)) out += kv.first + ": " + origin_name(kv.second) + "\n";
+    if (out.empty()) out = "{}\n";
     return out;
 }
 
@@ -658,18 +701,22 @@ std::string ConfigDocument::origins_to_yaml() const
 /// @param text YAML text of the sidecar.
 void ConfigDocument::load_origins_yaml(const std::string& text)
 {
+    for (const auto& kv : values_) unknown_.insert(kv.first);
     try
     {
         YAML::Node root = YAML::Load(text);
         for (const auto& kv : root)
         {
-            auto o = origin_from_name(kv.second.as<std::string>("default"));
-            if (o.ok()) origins_[kv.first.as<std::string>()] = *o;
+            const std::string key = kv.first.as<std::string>();
+            auto o = origin_from_name(kv.second.as<std::string>());
+            if (!o.ok() || !values_.count(key)) continue;
+            origins_[key] = *o;
+            unknown_.erase(key);
         }
     }
     catch (const std::exception&)
     {
-        // Origins sidecar unreadable: keys stay at their parsed default origin.
+        // Whatever was not reached stays unknown.
     }
 }
 

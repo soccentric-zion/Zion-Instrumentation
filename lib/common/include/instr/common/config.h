@@ -159,13 +159,27 @@ class ConfigDocument
     /// @return The rejected dot-paths (protected keys not overwritten).
     std::vector<std::string> merge_from(const ConfigDocument& incoming, Origin in_origin, bool force);
 
-    /// @brief Release merge: add keys that are missing entirely (new defaults).
+    /// @brief What a release changed in a document, as dot-paths; a list goes by its own path.
+    struct ReleaseChanges
+    {
+        std::vector<std::string> added; ///< New settings.
+        std::vector<std::string> changed; ///< Untouched defaults that have a new value.
+        std::vector<std::string> dropped; ///< Untouched defaults the release does not have.
+        /// @brief True when the document is as it was.
+        bool empty() const
+        {
+            return added.empty() && changed.empty() && dropped.empty();
+        }
+    };
+    /// @brief Release merge: what nobody ever set follows the release, everything else stays.
     ///
-    /// Every existing value is kept, and an existing list gains no elements.
+    /// A list counts as one value: it follows only when all of it is a default.
+    /// A key of unknown origin is treated as if somebody had set it. Doing it
+    /// again changes nothing.
     ///
     /// @param defaults Release defaults to merge in.
-    /// @return The added dot-paths.
-    std::vector<std::string> merge_release(const ConfigDocument& defaults);
+    /// @return What changed.
+    ReleaseChanges merge_release(const ConfigDocument& defaults);
 
     /// @brief Remove a key with everything below it.
     /// @param key Dot-path.
@@ -181,12 +195,16 @@ class ConfigDocument
     /// @return YAML text for the origins.
     std::string origins_to_yaml() const;
     /// @brief Load an origins sidecar produced by origins_to_yaml().
+    ///
+    /// A key it does not name, or not readably, has an unknown origin: it reads as
+    /// Default, but merge_release() leaves it alone and origins_to_yaml() omits it.
     /// @param text YAML text of the sidecar.
     void load_origins_yaml(const std::string& text);
 
   private:
     std::map<std::string, std::string> values_; ///< Flattened key → scalar text.
     std::map<std::string, Origin> origins_; ///< Flattened key → who set it.
+    std::set<std::string> unknown_; ///< Keys whose origin was not recorded, see load_origins_yaml().
     std::set<std::string> strings_; ///< Keys whose value is a string, so "0123" and "true" survive a round trip.
 
     /// @brief Drop every key below @p dot_path (not the key itself).

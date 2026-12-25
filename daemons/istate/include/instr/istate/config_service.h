@@ -271,8 +271,14 @@ class ConfigService
     Trial trial() const;
     /// @}
 
+    /// @brief Check a complete document. Call within exclusive().
+    /// @param daemon Daemon it is for.
+    /// @param doc The document.
+    /// @return One line per problem.
+    std::vector<std::string> problems(const std::string& daemon, const ConfigDocument& doc) const;
+
     /// @brief Work on the stored documents while nothing else changes one.
-    /// @param f The work; must not call this service.
+    /// @param f The work; must not call this service, except problems() and pending_change().
     /// @return What f returned.
     template <class F> auto exclusive(F&& f) const
     {

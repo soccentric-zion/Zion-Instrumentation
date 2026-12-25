@@ -387,11 +387,11 @@ class IstateCore
     /// @return What happened.
     ConfigService::PushResult push_config(const std::map<std::string, std::string>& documents);
     /// @brief Restore a checked configuration and push it to every daemon.
-    /// @param files Configuration files.
+    /// @param archive Configuration files, of this or another release.
     /// @param schema_version Schema version they were written under.
     /// @param actor Who asked.
     /// @return ok(), or why nothing was changed.
-    Error restore_config(const ConfigBackup::Files& files, const std::string& schema_version, const std::string& actor);
+    Error restore_config(const ConfigBackup::Files& archive, const std::string& schema_version, const std::string& actor);
 
     /// @brief OS updates, relayed to the ota spoke (§7.9).
     /// @return The update service.
@@ -459,7 +459,7 @@ class IstateCore
     bool send_alarm(uint32_t alarm_id, const std::optional<std::string>& text);
     /// @brief Send an alarm change, or hold it until the Alarms daemon registers.
     void change_alarm(uint32_t alarm_id, std::optional<std::string> text);
-    /// @brief Bring an older configuration up to this release's schema.
+    /// @brief Merge this release's defaults when they are not the ones merged last.
     /// @param default_yaml Image default YAML per daemon.
     void migrate_config(const std::map<std::string, std::string>& default_yaml);
 

@@ -30,7 +30,9 @@ key over the hub socket (`Snapshot`) and puts a checked archive back
 
 1. `backup` checks the authentication tag, the manifest, every checksum, the
    hardware revision and the schema version (older is fine, newer is refused).
-2. istate checks every file name and every document against its JSON schema.
+2. istate brings an archive of another release up to the defaults of this one (see
+   [below](#new-defaults-after-an-update)), then checks every file name and every
+   document against its JSON schema.
 3. istate writes the whole change to `/pst/system/.restore`, applies it and
    deletes the journal. A power cut before the journal is in place changes
    nothing; after it, the next start completes the restore. A write that fails
@@ -42,6 +44,31 @@ them, or HQ was reachable before and is not afterwards, only the network setting
 go back. While a network change waits for its confirmation, a restore is refused.
 
 A daemon that is not in the archive keeps its configuration.
+
+## New defaults after an update
+
+`/pst/system/.defaults` holds a hash of the shipped defaults that were merged
+last. When a start finds other ones, after an update or back in the other slot,
+istate merges them before any daemon gets its settings. No version number has to
+be raised for it.
+
+| Setting in `/pst` | What happens |
+|---|---|
+| origin `default` | takes the new value; dropped when the release does not have it |
+| a list of which every entry has origin `default` | replaced as a whole |
+| origin `app`, `local` or `hq`, and a list with one such entry | stays |
+| origin not recorded or unreadable | stays |
+| missing | added |
+
+Nobody but a release sets origin `default`: a `SetConfig` that names it, or no
+origin at all, counts as `local`.
+
+All documents change together through the journal that a restore uses, and the
+hash is written last, so a power cut only repeats the merge. A document that would
+not satisfy its schema afterwards stays as it was; istate logs an error and tries
+again at the next start. The merge is recorded in the audit log
+(`config_migration`) with the names of the settings. It does not change the
+revision of HQ's configuration.
 
 ## System reset
 

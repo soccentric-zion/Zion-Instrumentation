@@ -1056,7 +1056,10 @@ class ConfigurationApiImpl final : public istate::ConfigurationApi::Service
     /// @return gRPC status.
     grpc::Status SetConfig(grpc::ServerContext*, const istate::SetConfigRequest* req, istate::SetConfigReply* reply) override
     {
-        auto r = core_.config_service().set(req->daemon(), req->yaml(), origin_from_proto(req->origin()), req->force());
+        // Default is also what an unset field reads as. A value somebody sets is
+        // no default: the next release would replace it.
+        const instr::Origin asked = origin_from_proto(req->origin());
+        auto r = core_.config_service().set(req->daemon(), req->yaml(), asked == instr::Origin::Default ? instr::Origin::Local : asked, req->force());
         reply->set_ok(r.ok);
         if (!r.ok) reply->set_error(r.error);
         for (const auto& p : r.rejected) reply->add_rejected_paths(p);

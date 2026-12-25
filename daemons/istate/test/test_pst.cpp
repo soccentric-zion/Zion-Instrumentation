@@ -80,31 +80,6 @@ TEST(PstStore, CorruptFileFallsBackToRedundantCopy)
     EXPECT_EQ((*doc).get_int("interval"), 10); // recovered from .bak
 }
 
-/// @brief Schema version drives migration of defaults across updates.
-TEST(PstStore, SchemaVersionAndMigration)
-{
-    PstFixture f;
-    f.pst.mount();
-    f.pst.seed_defaults(f.defaults);
-    EXPECT_EQ(f.pst.schema_version(), "1");
-    std::map<std::string, std::string> new_release = {{"monitord", "interval: 5\ndisk_warn_pct: 90\n"}};
-    auto added = f.pst.migrate(new_release);
-    ASSERT_EQ(added.size(), 1u);
-    EXPECT_EQ(added[0], "monitord/disk_warn_pct"); // new keys added...
-    auto doc = f.pst.load_config("monitord");
-    ASSERT_TRUE(doc.ok());
-    // ...existing operator values preserved (load-modify-save keeps the keys
-    // the release added)...
-    auto op = f.pst.load_config("monitord");
-    ASSERT_TRUE(op.ok());
-    (*op).set("interval", "42", Origin::Local);
-    f.pst.save_config("monitord", *op);
-    auto added2 = f.pst.migrate(new_release);
-    EXPECT_TRUE(added2.empty());
-    doc = f.pst.load_config("monitord");
-    EXPECT_EQ((*doc).get_int("interval"), 42);
-}
-
 /// @brief An earlier release stored hq_endpoint, which the schema no longer has.
 TEST(PstStore, HqEndpointOfAnEarlierReleaseIsDropped)
 {
@@ -167,8 +142,8 @@ TEST(BudgetManager, EnforcesWithAlarmBeforeLimit)
 }
 
 // §6/§7.9: migration must actually run on the first boot after an update.
-// PstStore::migrate existed and was correct, but nothing called it from the
-// boot path, so a release that added keys left devices running without them.
+// The merge once existed without a caller in the boot path, so a release that
+// added keys left devices running without them. See test_defaults_merge.cpp too.
 
 namespace
 {

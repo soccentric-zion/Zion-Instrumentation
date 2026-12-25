@@ -64,6 +64,19 @@ bool split_name(const std::string& name, std::string* daemon, std::string* file)
 }
 } // namespace
 
+/// @brief Check an origins sidecar.
+/// @param name File name, for the message.
+/// @param text Its contents.
+/// @return ok(), or what is wrong with it.
+static Error origins_problem(const std::string& name, const std::string& text)
+{
+    auto j = json_from_yaml_text(text);
+    if (!j.ok()) return j.error;
+    for (const auto& o : (*j).members())
+        if (!o.second.is_string() || !origin_from_name(o.second.as_string()).ok()) return Error::make(Errc::InvalidArgument, name + ": unknown origin of " + o.first, "restore");
+    return Error::none();
+}
+
 Result<ConfigBackup::Files> ConfigBackup::snapshot() const
 {
     Files out;
@@ -126,12 +139,28 @@ Error ConfigBackup::validate(const Files& files) const
         }
         if (!files.count(daemon + "/config.yaml")) return Error::make(Errc::InvalidArgument, kv.first + " has no configuration beside it", "restore");
         // Unreadable origins would turn an operator's settings into defaults that HQ may overwrite.
-        auto j = json_from_yaml_text(kv.second);
-        if (!j.ok()) return j.error;
-        for (const auto& o : (*j).members())
-            if (!o.second.is_string() || !origin_from_name(o.second.as_string()).ok()) return Error::make(Errc::InvalidArgument, kv.first + ": unknown origin of " + o.first, "restore");
+        Error e = origins_problem(kv.first, kv.second);
+        if (!e.ok()) return e;
     }
     return Error::none();
+}
+
+ConfigBackup::Files ConfigBackup::carried_over(Files files, const std::map<std::string, std::string>& defaults) const
+{
+    for (const auto& d : defaults)
+    {
+        const auto config = files.find(d.first + "/config.yaml"), side = files.find(d.first + "/origins.yaml");
+        if (config == files.end()) continue;
+        auto shipped = ConfigDocument::parse(d.second, JValue::object(), "defaults/" + d.first);
+        auto doc = read_document(config->second, side != files.end() ? &side->second : nullptr, config->first);
+        // A sidecar with an error in it is refused, not repaired.
+        if (!shipped.ok() || (*shipped).values().empty() || !doc.ok() || (side != files.end() && !origins_problem(side->first, side->second).ok())) continue;
+        drop_retired_settings(d.first, &*doc);
+        if ((*doc).merge_release(*shipped).empty()) continue;
+        files[d.first + "/config.yaml"] = (*doc).to_yaml();
+        files[d.first + "/origins.yaml"] = (*doc).origins_to_yaml();
+    }
+    return files;
 }
 
 Result<std::map<std::string, ConfigDocument>> ConfigBackup::documents(const Files& files) const
@@ -144,10 +173,9 @@ Result<std::map<std::string, ConfigDocument>> ConfigBackup::documents(const File
     for (const auto& kv : files)
     {
         if (!split_name(kv.first, &daemon, &file) || file != "config.yaml") continue;
-        auto doc = ConfigDocument::parse(kv.second, JValue::object(), kv.first);
-        if (!doc.ok()) return R::fail(doc.error);
         auto side = files.find(daemon + "/origins.yaml");
-        if (side != files.end()) (*doc).load_origins_yaml(side->second);
+        auto doc = read_document(kv.second, side != files.end() ? &side->second : nullptr, kv.first);
+        if (!doc.ok()) return R::fail(doc.error);
         out[daemon] = *doc;
     }
     return R::good(std::move(out));

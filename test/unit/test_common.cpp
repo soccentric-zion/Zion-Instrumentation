@@ -184,15 +184,62 @@ TEST(ConfigDocument, MergeReplacesListsAsAWhole)
     EXPECT_EQ(cur.to_yaml(), "k: 2\nl: []\n");
 }
 
-/// @brief A release adds a missing list but never adds elements to one the device has.
-TEST(ConfigDocument, ReleaseMergeLeavesExistingListsAlone)
+/// @brief A release adds a missing list but never touches one that somebody set, not even in part.
+TEST(ConfigDocument, ReleaseMergeLeavesSetListsAlone)
 {
-    auto cur = ConfigDocument::parse("l:\n  - x\n", JValue::object(), "cur").value;
     auto rel = ConfigDocument::parse("l: [a, b, c]\nm: [d]\n", JValue::object(), "rel").value;
-    cur.merge_release(rel);
-    EXPECT_EQ(cur.get_list("l"), std::vector<std::string>{"x"});
-    EXPECT_FALSE(cur.has("l.1"));
-    EXPECT_EQ(cur.get_list("m"), std::vector<std::string>{"d"});
+    for (const char* who : {"local", "hq", "app"})
+    {
+        auto cur = ConfigDocument::parse("l:\n  - x\n  - y\n", JValue::object(), "cur").value;
+        cur.load_origins_yaml(std::string("l.__count: default\nl.0: default\nl.1: ") + who + "\n");
+        cur.merge_release(rel);
+        EXPECT_EQ(cur.get_list("l"), (std::vector<std::string>{"x", "y"})) << who;
+        EXPECT_FALSE(cur.has("l.2"));
+        EXPECT_EQ(cur.get_list("m"), std::vector<std::string>{"d"});
+    }
+}
+
+/// @brief What nobody set follows the release: values, whole lists, and settings it no longer has.
+TEST(ConfigDocument, ReleaseMergeReplacesUntouchedDefaults)
+{
+    const auto parse = [](const char* t) { return ConfigDocument::parse(t, JValue::object(), "t").value; };
+    auto cur = parse("a: 1\nb: 2\ngone: 3\nl: [1, 2, 3]\nsame: x\nt: \"1\"\ngroup: 5\nmap:\n  k: 1\n");
+    const auto rel = parse("a: 9\nb: 9\nl: [{n: z}]\nsame: x\nt: 1\nnew: [q]\ngroup:\n  k: 6\nmap: 7\n");
+    cur.set("b", "4", Origin::Hq);
+    const auto c = cur.merge_release(rel);
+    EXPECT_EQ(cur.to_yaml(), "a: 9\nb: 4\ngroup:\n  k: 6\nl:\n  - n: z\nmap: 7\nnew:\n  - q\nsame: x\nt: 1\n");
+    EXPECT_EQ(c.added, (std::vector<std::string>{"group.k", "map", "new"}));
+    EXPECT_EQ(c.changed, (std::vector<std::string>{"a", "l", "t"}));
+    EXPECT_EQ(c.dropped, (std::vector<std::string>{"gone", "group", "map.k"}));
+    EXPECT_EQ(cur.origin_of("l.0.n"), Origin::Default);
+    EXPECT_TRUE(cur.merge_release(rel).empty());
+}
+
+/// @brief A value somebody set stays whole when the release turned it into a group, and the other way round.
+TEST(ConfigDocument, ReleaseMergeKeepsASetValueOfAnotherShape)
+{
+    ConfigDocument cur;
+    cur.set("a", "5", Origin::Local);
+    cur.set("m.k", "1", Origin::App);
+    auto rel = ConfigDocument::parse("a:\n  x: 1\nm: 2\n", JValue::object(), "rel").value;
+    EXPECT_TRUE(cur.merge_release(rel).empty());
+    EXPECT_EQ(cur.to_yaml(), "a: 5\nm:\n  k: 1\n");
+}
+
+/// @brief An origin that was not recorded is not taken for a default, and stays unknown when stored.
+TEST(ConfigDocument, UnknownOriginsAreLeftAlone)
+{
+    auto rel = ConfigDocument::parse("a: 9\nb: 9\nc: 9\nd: 9\n", JValue::object(), "rel").value;
+    for (const char* side : {"a: default\nc: nobody\nstale: local\n", "a: default\n"})
+    {
+        auto cur = ConfigDocument::parse("a: 1\nb: 2\nc: 3\n", JValue::object(), "cur").value;
+        cur.load_origins_yaml(side);
+        cur.merge_release(rel);
+        EXPECT_EQ(cur.to_yaml(), "a: 9\nb: 2\nc: 3\nd: 9\n");
+        EXPECT_EQ(cur.origins_to_yaml(), "a: default\nd: default\n");
+        cur.set("b", "7", Origin::Local);
+        EXPECT_EQ(cur.origins_to_yaml(), "a: default\nb: local\nd: default\n");
+    }
 }
 
 /// @brief Origin rules: an HQ push must not overwrite operator (local) values without force.
@@ -226,7 +273,7 @@ TEST(ConfigDocument, MergeReleaseAddsMissingKeepsOperatorValues)
     ConfigDocument existing;
     existing.set("interval", "45", Origin::Local);
     auto added = existing.merge_release(*defaults);
-    ASSERT_EQ(added.size(), 2u); // name + flag added
+    ASSERT_EQ(added.added.size(), 2u); // name + flag added
     EXPECT_EQ(existing.get_int("interval"), 45); // operator edit preserved
     EXPECT_EQ(existing.get_string("name"), "shipped"); // new default
     EXPECT_EQ(existing.origin_of("name"), Origin::Default);

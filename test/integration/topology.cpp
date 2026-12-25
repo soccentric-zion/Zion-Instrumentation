@@ -549,6 +549,21 @@ TEST(Topology, ASpokeQueueIsBounded)
     EXPECT_GT(ch.dropped(), 15000u);
 }
 
+/// @brief A caller that names no origin does not make a default, which the next release would replace.
+TEST(Topology, AValueSetWithoutAnOriginIsLocal)
+{
+    Topology t;
+    auto stub = istate::ConfigurationApi::NewStub(grpc::CreateChannel(t.target("configuration"), grpc::InsecureChannelCredentials()));
+    grpc::ClientContext c;
+    istate::SetConfigRequest q;
+    q.set_daemon("networkd");
+    q.set_yaml("timezone: Europe/Berlin\n");
+    istate::SetConfigReply r;
+    ASSERT_TRUE(stub->SetConfig(&c, q, &r).ok());
+    ASSERT_TRUE(r.ok()) << r.error();
+    EXPECT_EQ(t.core->config_service().get("networkd")->origin_of("timezone"), Origin::Local);
+}
+
 /// @brief A network change over the Configuration API: refused with a path, then set, undone, set and confirmed only once applied.
 TEST(Topology, NetworkChangeIsConfirmedOrUndoneOverTheApi)
 {

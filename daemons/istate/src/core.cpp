@@ -123,6 +123,7 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
         timeline_.append("reset", "istate", "{\"type\":\"system\",\"ok\":false}", ts_);
     }
     if (!undone_at_start_.empty()) change_event({undone_at_start_, "reverted", "the device restarted before the change was confirmed"});
+    audit_.load(); // before the first entry: loading replaces what is there
     // 2. Virgin detection + default seeding.
     if (mount.virgin)
     {
@@ -132,10 +133,9 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     }
     else
     {
-        // 2b. Config migration on the first boot after an update (§6, §7.9),
-        // driven by .schema-version. A release that adds keys must not leave a
-        // device running without them, and must not overwrite operator edits
-        // while adding them — merge_release adds only what is missing.
+        // 2b. First boot with other defaults than last time, after an update or
+        // a return to the other slot (§6, §7.9): what nobody set follows the
+        // release, what somebody set stays.
         migrate_config(default_yaml);
     }
     // From here on nobody who asks for a document waits for the disk.
@@ -167,7 +167,6 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     // 6. The daemons istate's watchdog keep-alive depends on (see main.cpp).
     orchestrator_.set_required({"faults", "monitord", "hardware", "networkd"});
 
-    audit_.load();
     if (auto by = pst_.system_reset_done(); by.ok())
     {
         log_.warning("istate", "system reset done, ordered by " + *by);
@@ -182,44 +181,100 @@ bool IstateCore::boot(const std::map<std::string, std::string>& default_yaml)
     return true;
 }
 
-/// @brief Bring an older configuration up to this release's schema.
+/// @brief Merge this release's defaults when they are not the ones merged last.
 /// @param default_yaml Image default YAML per daemon.
 void IstateCore::migrate_config(const std::map<std::string, std::string>& default_yaml)
 {
+    const std::string wanted = defaults_fingerprint(default_yaml);
     std::string on_disk;
-    std::vector<std::string> added;
+    std::vector<std::string> added, changed, dropped, problems;
+    bool current = false;
     Error e = config_service_.exclusive([&] {
         on_disk = pst_.schema_version();
-        if (on_disk == kConfigSchemaVersion) return Error::none();
-        added = pst_.migrate(default_yaml);
-        return pst_.set_schema_version(kConfigSchemaVersion);
+        current = on_disk == kConfigSchemaVersion && pst_.merged_defaults() == wanted;
+        if (current) return Error::none();
+        ConfigBackup::Files files;
+        for (const auto& kv : default_yaml)
+        {
+            const std::string& d = kv.first;
+            // Its previous document is still to be put back, with the defaults of its time.
+            if (d == "networkd" && !config_service_.pending_change().empty())
+            {
+                problems.push_back(d + ": a change is being undone");
+                continue;
+            }
+            auto shipped = ConfigDocument::parse(kv.second, JValue::object(), "defaults/" + d);
+            if (!shipped.ok() || (*shipped).values().empty())
+            {
+                problems.push_back(d + ": the shipped defaults are unreadable");
+                continue;
+            }
+            const bool stored = pst_.exists("system/" + d + "/config.yaml");
+            auto doc = stored ? pst_.load_config(d) : Result<ConfigDocument>::good(ConfigDocument::empty());
+            if (!doc.ok())
+            {
+                problems.push_back(d + ": the stored configuration is unreadable: " + doc.error.str());
+                continue;
+            }
+            const auto merge = (*doc).merge_release(*shipped);
+            if (merge.empty()) continue;
+            if (const auto wrong = config_service_.problems(d, *doc); !wrong.empty())
+            {
+                problems.push_back(d + ": the new defaults do not fit the settings made on this device: " + wrong.front());
+                continue;
+            }
+            for (const auto& p : merge.added) added.push_back(d + "/" + p);
+            for (const auto& p : merge.changed) changed.push_back(d + "/" + p);
+            for (const auto& p : merge.dropped) dropped.push_back(d + "/" + p);
+            files[d + "/config.yaml"] = (*doc).to_yaml();
+            files[d + "/origins.yaml"] = (*doc).origins_to_yaml();
+        }
+        // All documents with their origins or none, power cut or not.
+        Error done = files.empty() ? Error::none() : config_backup_.commit(files, kConfigSchemaVersion);
+        if (done.ok() && on_disk != kConfigSchemaVersion) done = pst_.set_schema_version(kConfigSchemaVersion);
+        // Last, and only when nothing was left out: otherwise the next start tries again.
+        if (done.ok() && problems.empty()) done = pst_.set_merged_defaults(wanted);
+        return done;
     });
-    if (on_disk == kConfigSchemaVersion) return;
-    if (!e.ok()) log_.error("istate", "schema version write failed: " + e.str());
-    log_.info("istate", "config migrated " + on_disk + " → " + kConfigSchemaVersion + ": " + std::to_string(added.size()) + " new keys");
+    if (current) return;
+    for (const auto& p : problems) log_.error("istate", "new defaults not merged, the old configuration stays: " + p);
+    if (!e.ok())
+    {
+        log_.error("istate", "the new defaults could not be stored: " + e.str());
+        return;
+    }
+    if (on_disk == kConfigSchemaVersion && added.empty() && changed.empty() && dropped.empty()) return;
+    log_.info("istate", "defaults of this release merged: " + std::to_string(added.size()) + " new, " + std::to_string(changed.size()) + " changed, " + std::to_string(dropped.size()) + " dropped");
     JValue ev = JValue::object();
     ev.set("from", JValue(on_disk));
     ev.set("to", JValue(std::string(kConfigSchemaVersion)));
-    JValue keys = JValue::array();
-    for (const auto& a : added) keys.push(JValue(a));
-    ev.set("added_keys", keys);
+    for (const auto& list : {std::make_pair("added_keys", &added), std::make_pair("changed_keys", &changed), std::make_pair("dropped_keys", &dropped)})
+    {
+        JValue keys = JValue::array();
+        for (const auto& k : *list.second) keys.push(JValue(k));
+        ev.set(list.first, keys);
+    }
     timeline_.append("config", "istate", ev.dump(), ts_);
     audit_.append("istate", "update", "config_migration", ev.dump(), ts_);
 }
 
 /// @brief Restore a checked configuration and push it to every daemon.
-/// @param files Configuration files.
+/// @param archive Configuration files.
 /// @param schema_version Schema version they were written under.
 /// @param actor Who asked.
 /// @return ok(), or why nothing was changed.
-Error IstateCore::restore_config(const ConfigBackup::Files& files, const std::string& schema_version, const std::string& actor)
+Error IstateCore::restore_config(const ConfigBackup::Files& archive, const std::string& schema_version, const std::string& actor)
 {
+    // The archive may come from another release. Merged before anything is
+    // checked or stored, so network settings on trial are the final ones.
+    const auto defaults = default_provider_ ? default_provider_() : std::map<std::string, std::string>{};
+    const ConfigBackup::Files files = config_backup_.carried_over(archive, defaults);
     auto docs = config_backup_.documents(files);
     Error e = docs.error;
     ConfigService::SetResult r;
     if (e.ok())
     {
-        r = config_service_.replace(*docs, [&] { return config_backup_.commit(files, schema_version); });
+        r = config_service_.replace(*docs, [&] { return config_backup_.commit(files, defaults.empty() ? schema_version : kConfigSchemaVersion); });
         if (!r.ok) e = Error::make(Errc::InvalidArgument, r.error, "restore");
     }
     JValue detail = JValue::object();
@@ -231,7 +286,6 @@ Error IstateCore::restore_config(const ConfigBackup::Files& files, const std::st
     audit_.persist();
     timeline_.append("backup", actor, detail.dump(), ts_);
     if (!e.ok()) return e;
-    if (default_provider_) migrate_config(default_provider_());
     for (const auto& d : startup_order()) config_changed(d); // network settings on trial follow in a second
     return e;
 }

@@ -263,7 +263,7 @@ TEST(FactoryReset, KeepsTheIdentityAndClearsTheRest)
     };
     const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + pst;
     const std::vector<std::string> kept = {"/factory/identity/identity.yaml", "/factory/backup.key", "/machine-id", "/ssh/ssh_host_ed25519_key"};
-    const std::vector<std::string> cleared = {"/system/istate/hq-link.yaml", "/system/.schema-version", "/system/a b/c", "/webconfig/accounts.db", "/webconfig/.secret", "/webconfig/..odd", "/webconfig/setup-code", "/backup/backup-1.abk", "/state/istate/audit.log", "/state/logs/.x/y"};
+    const std::vector<std::string> cleared = {"/system/istate/hq-link.yaml", "/system/.schema-version", "/system/.defaults", "/system/a b/c", "/webconfig/accounts.db", "/webconfig/.secret", "/webconfig/..odd", "/webconfig/setup-code", "/backup/backup-1.abk", "/state/istate/audit.log", "/state/logs/.x/y"};
     for (const auto& v : {kept, cleared})
         for (const auto& p : v) put(pst + p);
     put(top + "/outside/file");
@@ -294,7 +294,7 @@ TEST(SystemReset, KeepsThePairingAndClearsTheRest)
     };
     const std::string script = std::string(REPO_ROOT) + "/system/libexec/instr-factory-reset " + pst;
     const std::vector<std::string> kept = {"/factory/device-id", "/machine-id", "/webconfig/accounts.db", "/backup/backup-1.abk", "/system/istate/hq-link.yaml", "/system/istate/hq-link.yaml.checksum", "/system/istate/hq-link.yaml.bak", "/system/istate/hq-link.yaml.bak.checksum", "/state/istate/hq-commands.json", "/state/networkd/wireguard-wg0.key"};
-    std::vector<std::string> cleared = {"/system/.schema-version", "/system/istate/config.yaml", "/system/istate/hq-link.yaml.tmp", "/system/networkd/hq-link.yaml", "/system/istate/.change", "/state/istate/audit.log", "/state/istate/hq-config.json", "/state/networkd/leases", "/state/ota/hq-commands.json", "/state/logs/.x/y", "/state/a b/c"};
+    std::vector<std::string> cleared = {"/system/.schema-version", "/system/.defaults", "/system/istate/config.yaml", "/system/istate/hq-link.yaml.tmp", "/system/networkd/hq-link.yaml", "/system/istate/.change", "/state/istate/audit.log", "/state/istate/hq-config.json", "/state/networkd/leases", "/state/ota/hq-commands.json", "/state/logs/.x/y", "/state/a b/c"};
     for (const char* d : kDaemons) cleared.push_back("/state/" + std::string(d) + "/some/file");
     for (const auto& v : {kept, cleared})
         for (const auto& p : v) put(pst + p);

@@ -46,11 +46,7 @@ namespace istate
 
 /// @brief The configuration schema version this build expects in /pst.
 ///
-/// @param consumer Consumer reserving space.
-/// @param bytes Bytes to reserve.
-/// @return True when allowed, or an error when over budget.
-/// Bump it in the same commit that adds keys to system/defaults, so the first
-/// boot after an update migrates rather than silently running without them (§6, §7.9).
+/// Changed defaults need no new version, see defaults_fingerprint().
 inline constexpr const char* kConfigSchemaVersion = "1";
 
 /// @brief Remove settings that earlier releases had and this one does not.
@@ -60,6 +56,22 @@ inline constexpr const char* kConfigSchemaVersion = "1";
 /// @param daemon Daemon the document belongs to.
 /// @param doc Document to clean.
 void drop_retired_settings(const std::string& daemon, ConfigDocument* doc);
+
+/// @brief What tells the defaults of two releases apart.
+/// @param defaults Release default YAML per daemon.
+/// @return A hash.
+std::string defaults_fingerprint(const std::map<std::string, std::string>& defaults);
+
+/// @brief Read a stored document together with who set its values.
+///
+/// Without a sidecar the origins are unknown, with one exception: up to image
+/// 12 the defaults were stored as shipped and without one. Such a text still has
+/// the comment it was shipped with; the first edit removes that.
+/// @param yaml The document.
+/// @param origins Its sidecar; null when there is none.
+/// @param source Name used in errors.
+/// @return The document.
+Result<ConfigDocument> read_document(const std::string& yaml, const std::string* origins, const std::string& source);
 
 /// @brief Is this a name a daemon can have? It becomes part of a path in /pst.
 /// @param name Name from a request.
@@ -238,11 +250,13 @@ class PstStore
     /// @param v Schema version to record.
     /// @return ok(), or the write error.
     Error set_schema_version(const std::string& v);
-    /// @brief Merge a new release's defaults: adds missing keys, preserves existing values by origin.
-    ///
-    /// @param new_defaults Release default YAML per daemon.
-    /// @return Added paths.
-    std::vector<std::string> migrate(const std::map<std::string, std::string>& new_defaults);
+    /// @brief Fingerprint of the defaults that were last merged completely.
+    /// @return The fingerprint; empty when none is recorded (up to image 12).
+    std::string merged_defaults() const;
+    /// @brief Record it. Only after the documents: until then the merge is repeated.
+    /// @param fingerprint See defaults_fingerprint().
+    /// @return ok(), or the write error.
+    Error set_merged_defaults(const std::string& fingerprint);
 
     /// @brief Order a system reset (§6.1). It happens at the next boot, like a factory reset.
     ///

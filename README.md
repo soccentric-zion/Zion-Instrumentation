@@ -298,7 +298,8 @@ telemetry_ctrl health-score | flush | register-metric name=app.metric unit=ms ty
 
 All `_ctrl` changes are runtime-only and never persist to `/pst`; only
 istate writes persistent configuration, every key carrying its origin
-(default / app / local / hq).
+(default / app / local / hq). After an update, keys that nobody set follow the
+new defaults ([docs](docs/backup-and-reset.md#new-defaults-after-an-update)).
 
 ## Colocated applications
 
