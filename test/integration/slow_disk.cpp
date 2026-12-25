@@ -22,6 +22,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 
 #include "../support/update_stack.h"
 #include "instr/common/atomic_file.h"
@@ -104,6 +105,24 @@ struct SlowDisk : ::testing::Test
     }
 };
 } // namespace
+
+/// @brief With nothing to do the daemons sleep: on a busy board every thread that wakes up stands in the way of an answer.
+TEST_F(SlowDisk, IdleMeansAsleep)
+{
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    rusage before{}, after{};
+    ::getrusage(RUSAGE_SELF, &before);
+    std::this_thread::sleep_for(std::chrono::seconds(5));
+    ::getrusage(RUSAGE_SELF, &after);
+    const double per_s = double(after.ru_nvcsw - before.ru_nvcsw) / 5;
+    std::printf("  %.1f wake-ups per second\n", per_s);
+#ifdef __SANITIZE_THREAD__
+    constexpr double kOwn = 10; // the sanitizer's own thread
+#else
+    constexpr double kOwn = 0;
+#endif
+    EXPECT_LT(per_s, 15 + kOwn); // it was 25 while each side of a channel looked ten times a second
+}
 
 /// @brief Everything that writes is writing; whoever only asks gets an answer at once.
 TEST_F(SlowDisk, ReadersDoNotWaitForWriters)

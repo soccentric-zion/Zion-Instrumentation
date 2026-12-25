@@ -345,8 +345,11 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
                 }
                 SpokeFrame f;
                 {
+                    // Woken when there is something to do. A second bounds what a
+                    // change of the flags just before the wait can cost.
                     std::unique_lock<std::mutex> lk(mu_);
-                    cv_.wait_for(lk, std::chrono::milliseconds(100), [this] { return !queue_.empty(); });
+                    const bool busy = applying;
+                    cv_.wait_for(lk, std::chrono::milliseconds(busy ? 100 : 1000), [&] { return !queue_.empty() || !running_ || !stream_ok || applying != busy; });
                     if (queue_.empty()) continue;
                     f = std::move(queue_.front());
                     queue_.pop_front();
@@ -370,7 +373,11 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
             if (hf.has_config())
             {
                 std::string reason;
-                applying = true;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    applying = true;
+                }
+                cv_.notify_all(); // the writer now gives the signs of life
                 if (config_handler_) reason = config_handler_(hf.config());
                 applying = false;
                 if (reason.empty())
@@ -408,7 +415,10 @@ template <typename StubOuter, typename SpokeFrame, typename HubFrame> class Spok
                 push(std::move(pong));
             }
         }
-        stream_ok = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stream_ok = false;
+        }
         cv_.notify_all();
         writer.join();
         registered_ = false;
@@ -523,6 +533,7 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
             out_.clear();
             registered_ = true;
         }
+        cv_.notify_all();
         if (on_register_) on_register_(*req, true);
         reply->set_accepted(true);
         reply->set_proto_schema_version(kProtoSchemaVersion);
@@ -548,8 +559,9 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
                 GenericHubMsg m;
                 bool have = false;
                 {
+                    // A second bounds what an end just before the wait can cost.
                     std::unique_lock<std::mutex> lk(mu_);
-                    cv_.wait_for(lk, std::chrono::milliseconds(100), [this] { return !out_.empty(); });
+                    cv_.wait_for(lk, std::chrono::seconds(1), [&] { return !out_.empty() || session_ != mine || !open; });
                     if (session_ != mine) return; // the spoke has registered again
                     if (!out_.empty())
                     {
@@ -611,6 +623,9 @@ template <typename Service, typename SpokeFrame, typename HubFrame> class HubSer
         }
         in_cv.notify_all();
         worker.join();
+        {
+            std::lock_guard<std::mutex> lk(mu_); // the writer waits or sees it
+        }
         cv_.notify_all();
         writer.join();
         {
