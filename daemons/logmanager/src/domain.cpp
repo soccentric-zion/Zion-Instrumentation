@@ -447,6 +447,9 @@ std::vector<BundleMeta> BundleStore::list() const
 /// @return The capture record, or an error when storage failed.
 Result<CrashForensics::Capture> CrashForensics::capture(const std::string& daemon, const std::string& coredump_path, const std::vector<std::string>& last_lines, uint64_t max_coredump_bytes)
 {
+    // The name becomes part of a file name.
+    if (daemon.empty() || daemon.size() > 64 || daemon.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+        return Result<CrashForensics::Capture>::fail(Errc::InvalidArgument, "not a daemon name", "crash-report");
     Capture c;
     c.daemon = daemon;
     if (Error e = fs_.mkdirs(dir_); !e.ok()) return Result<Capture>::fail(e);

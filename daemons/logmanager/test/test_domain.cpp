@@ -500,6 +500,8 @@ TEST(LogCore, BundlesAndCrashesStayInTheLogDirectory)
     const auto bundle = table.dispatch("bundle-create", "{}");
     EXPECT_TRUE(bundle.ok) << bundle.error_message;
     EXPECT_EQ(core.bundles().list().size(), 1u);
+    for (const char* bad : {"", "../monitord", "a/b", ".hidden"})
+        EXPECT_FALSE(table.dispatch("crash-report", std::string("{\"daemon\":\"") + bad + "\"}").ok) << bad;
     const auto crash = table.dispatch("crash-report", "{\"daemon\":\"monitord\"}");
     EXPECT_TRUE(crash.ok) << crash.error_message;
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator()), 1);
