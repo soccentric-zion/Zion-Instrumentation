@@ -25,6 +25,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "instr/common/atomic_file.h"
 #include "instr/common/json.h"
 
 #include <algorithm>
@@ -291,19 +292,28 @@ std::vector<AlarmStateEvent> AlarmManager::escalation_sweep(uint64_t now_mono_ns
 /// @return The active table serialised for persistence.
 std::string AlarmManager::active_json() const
 {
-    std::ostringstream o;
-    o << "[";
-    bool first = true;
+    // Owner and text come from other programs: one quotation mark must not make
+    // the saved table unreadable.
+    JValue table = JValue::array();
     for (const auto& r : active_)
     {
-        if (!first) o << ",";
-        first = false;
-        o << "{\"alarm_id\":" << r.alarm_id << ",\"name\":\"" << r.symbolic_name << "\",\"severity\":\"" << sev_name(r.severity) << "\",\"owner\":\"" << r.owner << "\",\"text\":\"" << r.additional_text << "\",\"count\":" << r.count << ",\"probable_cause\":\"" << r.probable_cause
-          << "\",\"specific_problem\":\"" << r.specific_problem << "\",\"acknowledged\":" << (r.acknowledged ? "true" : "false") << ",\"first_mono_ns\":" << r.first_seen.mono_ns << ",\"last_mono_ns\":" << r.last_seen.mono_ns << ",\"first_seq\":" << r.first_seen.seq
-          << ",\"last_seq\":" << r.last_seen.seq << "}";
+        JValue a = JValue::object();
+        a.set("alarm_id", JValue(int64_t(r.alarm_id)));
+        a.set("name", JValue(r.symbolic_name));
+        a.set("severity", JValue(sev_name(r.severity)));
+        a.set("owner", JValue(r.owner));
+        a.set("text", JValue(r.additional_text));
+        a.set("count", JValue(int64_t(r.count)));
+        a.set("probable_cause", JValue(r.probable_cause));
+        a.set("specific_problem", JValue(r.specific_problem));
+        a.set("acknowledged", JValue(r.acknowledged));
+        a.set("first_mono_ns", JValue(int64_t(r.first_seen.mono_ns)));
+        a.set("last_mono_ns", JValue(int64_t(r.last_seen.mono_ns)));
+        a.set("first_seq", JValue(int64_t(r.first_seen.seq)));
+        a.set("last_seq", JValue(int64_t(r.last_seen.seq)));
+        table.push(std::move(a));
     }
-    o << "]";
-    return o.str();
+    return table.dump();
 }
 
 /// @brief Persist the active table atomically.
@@ -317,7 +327,11 @@ Error AlarmManager::save()
         std::lock_guard<std::mutex> lk(mu_);
         table = active_json();
     }
-    return fs_.write(db_path_, table);
+    // The sweep saves every 30 s; the card is only written when something changed.
+    if (saved_ && *saved_ == table) return Error::none();
+    Error e = AtomicFile::write(fs_, db_path_, table);
+    if (e.ok()) saved_ = std::move(table);
+    return e;
 }
 
 /// @brief Load the active table (tolerates a missing file: nothing active).
@@ -404,17 +418,17 @@ Error AlarmManager::save_catalog(const std::string& path)
     for (const auto& c : catalog_)
     {
         o << "  - id: 0x" << std::hex << c.id << std::dec << "\n"
-          << "    name: " << c.name << "\n"
+          << "    name: " << JValue(c.name).dump() << "\n"
           << "    severity: " << sev_name(c.severity) << "\n"
-          << "    probable_cause: " << c.probable_cause << "\n"
-          << "    specific_problem: " << c.specific_problem << "\n"
-          << "    description: " << c.description << "\n"
-          << "    escalation: " << c.escalation << "\n"
-          << "    auto_clear: " << c.auto_clear << "\n"
+          << "    probable_cause: " << JValue(c.probable_cause).dump() << "\n"
+          << "    specific_problem: " << JValue(c.specific_problem).dump() << "\n"
+          << "    description: " << JValue(c.description).dump() << "\n"
+          << "    escalation: " << JValue(c.escalation).dump() << "\n"
+          << "    auto_clear: " << JValue(c.auto_clear).dump() << "\n"
           << "    hq_reportable: " << (c.hq_reportable ? "true" : "false") << "\n"
           << "    operator_edited: " << (c.operator_edited ? "true" : "false") << "\n";
     }
-    return fs_.write(path, o.str());
+    return AtomicFile::write(fs_, path, o.str());
 }
 
 /// @brief Load the catalog from disk (missing file is not an error).

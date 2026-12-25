@@ -241,6 +241,61 @@ TEST(AlarmsPersistence, ActiveTableSurvivesRestart)
     }
 }
 
+/// @brief A power cut or full disk during a save leaves the earlier table, not half a file.
+TEST(AlarmsPersistence, FailedSaveKeepsTheTableOnDisk)
+{
+    SimulatedFileSystem fs;
+    CountingTs ts;
+    const std::string db = "/pst/state/alarms/active.db";
+    AlarmManager mgr(fs, db, ts);
+    mgr.merge_catalog(*load_catalog_entries(kCatalog));
+    mgr.raise(0x30220002u, "app", "first");
+    ASSERT_TRUE(mgr.save().ok());
+    const std::string before = *fs.read(db);
+    mgr.acknowledge(0x30220002u);
+    fs.fail_renames(true); // the last step: everything before it must leave the table alone
+    EXPECT_FALSE(mgr.save().ok());
+    EXPECT_EQ(*fs.read(db), before);
+    fs.fail_renames(false);
+    EXPECT_TRUE(mgr.save().ok()); // and it is tried again
+    EXPECT_NE(*fs.read(db), before);
+}
+
+/// @brief The sweep saves every 30 s: an unchanged table does not wear the card.
+TEST(AlarmsPersistence, UnchangedTableIsNotWrittenAgain)
+{
+    SimulatedFileSystem fs;
+    CountingTs ts;
+    AlarmManager mgr(fs, "/pst/state/alarms/active.db", ts);
+    mgr.raise(0x30220002u, "app", "x");
+    ASSERT_TRUE(mgr.save().ok());
+    const int writes = fs.write_count();
+    EXPECT_TRUE(mgr.save().ok());
+    EXPECT_EQ(fs.write_count(), writes);
+}
+
+/// @brief Quotation marks, colons and line breaks in texts survive a restart.
+TEST(AlarmsPersistence, AnyTextSurvivesRestart)
+{
+    SimulatedFileSystem fs;
+    CountingTs ts;
+    const std::string text = "link \"eth0\": down\n\\ # end";
+    const std::string db = "/pst/state/alarms/active.db", cat = "/pst/state/alarms/catalog.yaml";
+    AlarmManager mgr(fs, db, ts);
+    mgr.merge_catalog(*load_catalog_entries(kCatalog));
+    mgr.mutable_catalog()[0].description = text;
+    mgr.raise(0x30220002u, "app", text);
+    ASSERT_TRUE(mgr.save().ok());
+    ASSERT_TRUE(mgr.save_catalog(cat).ok());
+    AlarmManager again(fs, db, ts);
+    ASSERT_TRUE(again.load().ok());
+    ASSERT_TRUE(again.load_catalog(cat).ok());
+    ASSERT_EQ(again.active().size(), 1u);
+    EXPECT_EQ(again.active()[0].additional_text, text);
+    ASSERT_FALSE(again.catalog().empty());
+    EXPECT_EQ(again.catalog()[0].description, text);
+}
+
 /// @brief Catalog regeneration preserves operator-edited severities (§7.6).
 TEST(AlarmsCatalogMerge, PreservesOperatorEdits)
 {
