@@ -193,7 +193,10 @@ TEST(Daemons, TenProcessesStartIdleAndRecover)
     // Nothing readable for others, whatever the umask of the test.
     for (const auto& e : stdfs::recursive_directory_iterator(dev.root + "/pst"))
     {
-        if (e.is_regular_file()) EXPECT_EQ(unsigned(e.status().permissions()) & 077u, 0u) << e.path();
+        if (e.is_regular_file())
+        {
+            EXPECT_EQ(unsigned(e.status().permissions()) & 077u, 0u) << e.path();
+        }
     }
 
     ASSERT_TRUE(WIFSIGNALED(dev.stop("istate", SIGKILL)));

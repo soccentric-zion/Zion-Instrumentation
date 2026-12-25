@@ -39,7 +39,7 @@ namespace
 struct MemoryPackage
 {
     std::string data;                   ///< The package.
-    std::vector<uint64_t> opened;       ///< Offsets it was opened at.
+    std::vector<uint64_t> opened{};     ///< Offsets it was opened at.
     uint64_t break_at = 0;              ///< The source fails here; 0 = never.
     bool rewinds = true;                ///< False: opens once only.
 
