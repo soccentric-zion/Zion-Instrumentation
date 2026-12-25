@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -134,25 +135,28 @@ class AlarmManager
 
     /// @brief Currently active alarms.
     /// @return Currently active alarms.
-    const std::vector<AlarmRecord>& active() const
+    std::vector<AlarmRecord> active() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return active_;
     }
     /// @brief Look up an active alarm.
-    /// @return Pointer to the record, or NotFound when inactive.
+    /// @return A copy of the record, or NotFound when inactive.
     /// @param alarm_id Alarm to look up.
-    Result<const AlarmRecord*> find(uint32_t alarm_id) const;
+    Result<AlarmRecord> find(uint32_t alarm_id) const;
 
     /// @brief Replace the escalation rules.
     /// @param rules Escalation rules to install.
     void set_escalation(const std::vector<EscalationRule>& rules)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         escalation_ = rules;
     }
     /// @brief Current escalation rules.
     /// @return Current escalation rules.
-    const std::vector<EscalationRule>& escalation() const
+    std::vector<EscalationRule> escalation() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return escalation_;
     }
     /// @brief Sweep active, unacknowledged alarms past their promotion threshold.
@@ -173,23 +177,30 @@ class AlarmManager
     /// @param f Diagnostic-capture request sink.
     void set_snapshot_sink(std::function<void(uint32_t alarm_id)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         snapshot_sink_ = std::move(f);
     }
     /// @brief Configuration may turn the capture off on resource-constrained boards.
     /// @param on True to capture on CRITICAL alarms.
     void set_snapshot_on_critical(bool on)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         snapshot_on_critical_ = on;
     }
     /// @brief Whether snapshot-on-critical is enabled.
     bool snapshot_on_critical() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return snapshot_on_critical_;
     }
     /// @brief Install the event sink (spoke emission).
+    ///
+    /// Called with the lock held, so events leave in the order they happened: it
+    /// must not call the manager.
     /// @param f Event sink (spoke emission).
     void set_event_sink(std::function<void(const AlarmStateEvent&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         event_sink_ = std::move(f);
     }
 
@@ -212,11 +223,12 @@ class AlarmManager
     MergeStats merge_catalog(const std::vector<CatalogEntry>& incoming);
     /// @brief Current catalog.
     /// @return Current catalog.
-    const std::vector<CatalogEntry>& catalog() const
+    std::vector<CatalogEntry> catalog() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return catalog_;
     }
-    /// @brief Mutable catalog access (codegen regeneration path).
+    /// @brief Mutable catalog access (codegen regeneration path). Not locked: only before other threads run.
     /// @return Mutable catalog access (codegen regeneration path).
     std::vector<CatalogEntry>& mutable_catalog()
     {
@@ -236,12 +248,13 @@ class AlarmManager
     std::string active_table_json() const;
 
   private:
-    /// @brief Serialise the active table for persistence.
+    /// @brief Serialise the active table for persistence (mu_ held).
     /// @return The active table serialised for persistence.
     std::string active_json() const;
     IFileSystem& fs_; ///< Storage backend.
     std::string db_path_; ///< Active-alarm database path.
     TimeSource& ts_; ///< Clock for stamps.
+    mutable std::mutex mu_; ///< Guards everything below: ctrl, istate channel and sweep threads all use it.
     std::vector<AlarmRecord> active_; ///< Active alarm table.
     std::vector<EscalationRule> escalation_; ///< Escalation rules.
     std::vector<CatalogEntry> catalog_; ///< Loaded catalog.

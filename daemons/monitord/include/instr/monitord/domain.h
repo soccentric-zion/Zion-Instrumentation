@@ -109,14 +109,16 @@ class Sampler
     };
     /// @brief Current statistics.
     /// @return Current statistics.
-    const Stats& stats() const
+    Stats stats() const
     {
+        std::lock_guard<std::mutex> lk(tick_mu_);
         return stats_;
     }
 
   private:
     platform::IPlatform& plat_;       ///< Platform readings (not owned).
     TimeSource& ts_;                   ///< Clock (not owned).
+    mutable std::mutex tick_mu_; ///< One tick at a time (sampler thread, `sample-once`); guards prev_cpu_, have_prev_cpu_ and stats_.
     platform::CpuSnapshot prev_cpu_;  ///< Previous tick snapshot for rate deltas.
     bool have_prev_cpu_ = false;      ///< False until the second tick.
     // Sampling intervals are written by configuration and read by the sampler

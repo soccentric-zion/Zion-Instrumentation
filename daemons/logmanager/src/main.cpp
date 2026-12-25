@@ -127,8 +127,6 @@ int main(int argc, char** argv)
         return best;
     });
 
-    spoke.start();
-
     // Rotation, retention and the storage budget are enforced on a timer, not
     // when someone happens to ask (§7.7): the budget exists to stop logs
     // wedging the device, which only works if it is applied continuously.
@@ -137,6 +135,7 @@ int main(int argc, char** argv)
         if (st.files_removed) log.info("logmanager", "pruned " + std::to_string(st.files_removed) + " files, " + std::to_string(st.bytes_freed) + " bytes");
     });
     core.set_config_listener([&](const instr::logmanager::LogCore::Config& c) { prune.set_interval_s(c.enabled ? c.prune_interval_s : 0.0); });
+    spoke.start(); // after the listener: a delivery retunes the pruning
     prune.start();
 
     // Collection (§7.7). Without this the store is never written to and every

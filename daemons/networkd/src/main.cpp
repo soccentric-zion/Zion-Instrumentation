@@ -88,7 +88,6 @@ int main(int argc, char** argv)
         ev.set_detail_json(detail);
         spoke.send_event(ev);
     });
-    spoke.start();
 
     // A time-boxed SSH window only actually expires if something sweeps it
     // (§7.2, §10), and failover only re-ranks if link state is probed.
@@ -98,6 +97,7 @@ int main(int argc, char** argv)
         ssh_sweep.set_interval_s(c.enabled ? c.ssh_sweep_interval_s : 0.0);
         probe.set_interval_s(c.enabled ? c.connectivity_probe_interval_s : 0.0);
     });
+    spoke.start(); // after the listener: a delivery retunes both
     ssh_sweep.start();
     probe.start();
 

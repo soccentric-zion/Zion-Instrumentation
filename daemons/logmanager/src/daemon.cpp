@@ -75,10 +75,15 @@ Error LogCore::apply_config(const ConfigDocument& doc)
         if (sp.rotate_size_bytes < 1024) return Error::make(Errc::InvalidArgument, "rotate_size_bytes too small for source " + sp.name, "logmanager config");
         c.sources.push_back(sp);
     }
-    cfg_ = c;
     store_.configure(c.sources);
     store_.set_budget_bytes(c.budget_bytes);
-    if (on_config_) on_config_(cfg_);
+    std::function<void(const Config&)> listener;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        cfg_ = c;
+        listener = on_config_;
+    }
+    if (listener) listener(c);
     return Error::none();
 }
 
@@ -281,7 +286,8 @@ int level_index_public(const std::string& l)
 /// @return The first configured source name, or a default.
 std::string first_source(LogCore* core)
 {
-    return core->store().sources().empty() ? std::string() : core->store().sources()[0].name;
+    const auto sources = core->store().sources();
+    return sources.empty() ? std::string() : sources[0].name;
 }
 
 /// @brief Wire the channel, config sink and handlers together.

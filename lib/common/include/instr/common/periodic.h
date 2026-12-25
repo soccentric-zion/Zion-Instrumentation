@@ -82,7 +82,10 @@ class PeriodicWorker
     /// @brief Stop the worker and join its thread (idempotent).
     void stop()
     {
-        if (!running_.exchange(false)) return;
+        {
+            std::lock_guard<std::mutex> lk(mu_); // or the loop misses the signal and sleeps on
+            if (!running_.exchange(false)) return;
+        }
         cv_.notify_all();
         if (thread_.joinable()) thread_.join();
     }

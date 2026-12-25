@@ -23,6 +23,7 @@
 
 #pragma once
 #include <memory>
+#include <mutex>
 
 #include "instr/common/command_table.h"
 #include "instr/common/config_sink.h"
@@ -51,6 +52,8 @@ struct FaultsConfig
 };
 
 /// @brief Faults domain core: rule loading, processor, config and record routing.
+///
+/// The follower, the istate channel and the ctrl socket use it at the same time.
 class FaultsCore
 {
   public:
@@ -61,8 +64,9 @@ class FaultsCore
 
     /// @brief Current configuration.
     /// @return Current configuration.
-    const FaultsConfig& config() const
+    FaultsConfig config() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return cfg_;
     }
     /// @brief Apply an istate-delivered config document (§7.5, §9; rejects invalid values).
@@ -77,15 +81,21 @@ class FaultsCore
         c.max_events_per_s = doc.get_double("max_events_per_s", 0);
         c.stream_to_hq = doc.get_bool("stream_to_hq", true);
         if (c.poll_interval_s <= 0) return Error::make(Errc::InvalidArgument, "poll_interval_s must be > 0", "faults config");
-        cfg_ = c;
-        if (processor_) (*processor_).set_global_rate_limit(cfg_.max_events_per_s);
-        if (on_config_) on_config_(cfg_);
+        std::function<void(const FaultsConfig&)> listener;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            cfg_ = c;
+            if (processor_) (*processor_).set_global_rate_limit(c.max_events_per_s);
+            listener = on_config_;
+        }
+        if (listener) listener(c);
         return Error::none();
     }
     /// @brief Install a callback fired when a new config is accepted.
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const FaultsConfig&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
 
@@ -96,14 +106,18 @@ class FaultsCore
     {
         auto parsed = domain::load_rules(yaml_text);
         if (!parsed.ok()) return parsed.error;
+        FaultProcessor fresh(*parsed);
+        std::lock_guard<std::mutex> lk(mu_);
         rules_text_ = yaml_text;
-        processor_ = FaultProcessor(*parsed);
+        processor_ = std::move(fresh);
+        (*processor_).set_global_rate_limit(cfg_.max_events_per_s);
         return Error::none();
     }
     /// @brief Raw text of the loaded rules (surfaced by ctrl "rules").
     /// @return Raw text of the loaded rules (surfaced by ctrl "rules").
-    const std::string& rules_text() const
+    std::string rules_text() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return rules_text_;
     }
 
@@ -114,36 +128,43 @@ class FaultsCore
     /// @return The fault records produced by this batch.
     std::vector<FaultRecord> feed(const std::vector<std::string>& lines, uint64_t mono_ns, bool backfill)
     {
-        auto out = (*processor_).feed(lines, mono_ns, backfill);
-        for (const auto& r : out)
+        std::vector<FaultRecord> out;
+        std::function<void(const FaultRecord&)> sink;
         {
-            if (sink_) sink_(r);
+            std::lock_guard<std::mutex> lk(mu_);
+            out = (*processor_).feed(lines, mono_ns, backfill);
+            sink = sink_;
         }
+        if (sink)
+            for (const auto& r : out) sink(r);
         return out;
     }
     /// @brief Install the fault-record sink (spoke emission).
     /// @param f Fault-record sink (spoke emission).
     void set_sink(std::function<void(const FaultRecord&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         sink_ = std::move(f);
     }
     /// @brief Lifetime processor statistics.
     /// @return Lifetime processor statistics.
-    const FaultProcessor::Stats& stats() const
+    FaultProcessor::Stats stats() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return (*processor_).stats();
     }
     /// @brief The active rule set (empty until rules are loaded).
     /// @return The active rule set (empty until rules are loaded).
-    const std::vector<FaultRule>& rules() const
+    std::vector<FaultRule> rules() const
     {
-        return processor_ ? (*processor_).engine_rules() : empty_rules_;
+        std::lock_guard<std::mutex> lk(mu_);
+        return processor_ ? (*processor_).engine_rules() : std::vector<FaultRule>{};
     }
 
   private:
+    mutable std::mutex mu_; ///< Guards everything below; sink and listener are called without it.
     std::string rules_text_; ///< Raw loaded rules text.
     std::optional<FaultProcessor> processor_; ///< Compiled processor (none until rules load).
-    std::vector<FaultRule> empty_rules_; ///< Returned by rules() before rules load.
     std::function<void(const FaultRecord&)> sink_; ///< Fault-record sink.
     FaultsConfig cfg_; ///< Current configuration.
     std::function<void(const FaultsConfig&)> on_config_; ///< Config-accepted listener.

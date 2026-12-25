@@ -161,8 +161,9 @@ class SimulatedPlatform : public IPlatform
 
     /// @brief Current LED states.
     /// @return Current LED states.
-    const std::map<std::string, bool>& led_state() const
+    std::map<std::string, bool> led_state() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return leds_;
     }
     /// @brief Current GPIO states.
@@ -393,7 +394,7 @@ class SimulatedPlatform : public IPlatform
     /// @}
 
   private:
-    std::mutex mu_; ///< Serialises scripted state across threads.
+    mutable std::mutex mu_; ///< Serialises scripted state across threads.
     // Follow cursor: index of the first kernel line not yet handed out in
     // follow mode (see kernel_log_lines).
     size_t follow_cursor_ = 0; ///< Kernel-log follow position.

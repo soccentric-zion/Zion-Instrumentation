@@ -258,7 +258,8 @@ CheckResult DeviceManager::run_check(const platform::DeviceSpec& dev, const plat
         auto* sim = dynamic_cast<platform::SimulatedPlatform*>(&plat_);
         if (sim)
         {
-            bool ack = sim->led_state().count(dev.name + ":blink-ack") && sim->led_state().at(dev.name + ":blink-ack");
+            const auto leds = sim->led_state();
+            const bool ack = leds.count(dev.name + ":blink-ack") && leds.at(dev.name + ":blink-ack");
             return make_result(dev.name, chk.name, ack ? CheckState::Pass : CheckState::Degraded, ack ? "blink acknowledged" : "no blink ack", started);
         }
         return make_result(dev.name, chk.name, CheckState::Pass, "blink issued", started);
@@ -295,6 +296,7 @@ std::vector<CheckResult> DeviceManager::check_device(const std::string& name)
     const platform::DeviceSpec* dev = find(name);
     if (!dev) return out;
     for (const auto& chk : dev->checks) out.push_back(run_check(*dev, chk));
+    std::lock_guard<std::mutex> lk(mu_);
     last_check_mono_[name] = ts_.mono_ns();
     return out;
 }
@@ -318,15 +320,21 @@ std::vector<CheckResult> DeviceManager::check_all()
 std::vector<CheckResult> DeviceManager::due_checks(uint64_t now_mono_ns)
 {
     std::vector<CheckResult> out;
-    uint64_t interval_ns = uint64_t(periodic_interval_s_ * 1e9);
-    for (const auto& dev : desc_.devices)
+    std::vector<std::string> due;
     {
-        auto it = last_check_mono_.find(dev.name);
-        if (it == last_check_mono_.end() || now_mono_ns - it->second >= interval_ns)
+        std::lock_guard<std::mutex> lk(mu_);
+        const uint64_t interval_ns = uint64_t(periodic_interval_s_ * 1e9);
+        for (const auto& dev : desc_.devices)
         {
-            auto r = check_device(dev.name);
-            out.insert(out.end(), r.begin(), r.end());
+            auto it = last_check_mono_.find(dev.name);
+            // A check on demand may have finished after now_mono_ns was read.
+            if (it == last_check_mono_.end() || (now_mono_ns >= it->second && now_mono_ns - it->second >= interval_ns)) due.push_back(dev.name);
         }
+    }
+    for (const auto& name : due)
+    {
+        auto r = check_device(name);
+        out.insert(out.end(), r.begin(), r.end());
     }
     return out;
 }

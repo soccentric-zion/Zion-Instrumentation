@@ -76,6 +76,7 @@ class NetworkdCore
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const Config&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
 
@@ -126,6 +127,7 @@ class NetworkdCore
     /// @param f Event sink (kind, detail).
     void set_event_sink(std::function<void(const std::string& kind, const std::string& detail)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         event_sink_ = std::move(f);
     }
 

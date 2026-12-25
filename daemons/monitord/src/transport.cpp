@@ -37,6 +37,7 @@ void MonitorCore::configure(const platform::ResourceProfile& p)
 {
     sampler_.set_default_interval_s(p.sample_interval_default_s);
     for (const auto& kv : p.sample_intervals_per_class_s) sampler_.set_interval_for(kv.first, kv.second);
+    std::lock_guard<std::mutex> lk(mu_);
     window_ = RollingWindow(p.highres_window_s, p.highres_interval_s);
 }
 
@@ -82,7 +83,7 @@ std::string MonitorCore::status_json() const
     for (const char* cls : {"cpu", "memory", "storage", "thermal", "load", "system"}) iv.set(cls, JValue(sampler_.interval_for(cls)));
     v.set("intervals_per_class_s", iv);
     v.set("samples_produced", JValue(double(sampler_.stats().produced)));
-    v.set("window_entries", JValue(double(window_.size())));
+    v.set("window_entries", JValue(double(window().size())));
     return v.dump();
 }
 
@@ -115,12 +116,16 @@ Error MonitorCore::apply_config(const ConfigDocument& doc)
         }
     }
 
-    std::lock_guard<std::mutex> lk(mu_);
-    cfg_ = c;
-    sampler_.set_default_interval_s(c.interval);
-    for (const auto& kv : c.intervals_per_class) sampler_.set_interval_for(kv.first, kv.second);
-    window_ = RollingWindow(c.highres_window_s, c.highres_interval_s);
-    if (on_config_) on_config_(cfg_);
+    std::function<void(const Config&)> listener;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        cfg_ = c;
+        sampler_.set_default_interval_s(c.interval);
+        for (const auto& kv : c.intervals_per_class) sampler_.set_interval_for(kv.first, kv.second);
+        window_ = RollingWindow(c.highres_window_s, c.highres_interval_s);
+        listener = on_config_;
+    }
+    if (listener) listener(c);
     return Error::none();
 }
 

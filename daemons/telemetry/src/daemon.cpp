@@ -123,7 +123,7 @@ CommandTable build_telemetry_table(TelemetryCore* core)
     CommandTable t;
     t.add({"list-metrics", "list registered metrics", {}, [core](const std::string&) {
                JValue arr = JValue::array();
-               for (const auto& kv : core->registry().metrics())
+               for (const auto& kv : core->metrics())
                {
                    JValue o = JValue::object();
                    o.set("name", JValue(kv.second.name));

@@ -25,9 +25,9 @@
 #include <sys/stat.h>
 
 #include <atomic>
-#include <thread>
 
 #include "../support/fake_ota_agent.h"
+#include "../support/hammer.h"
 #include "instr/istate/core.h"
 #include "instr/istate/table.h"
 #include "instr/platform/simulated.h"
@@ -78,20 +78,6 @@ struct Core
         core->shutdown();
     }
 };
-
-/// @brief Run each function over and over, all at once.
-void hammer(const std::vector<std::function<void(int)>>& work, int rounds)
-{
-    std::atomic<bool> go{false};
-    std::vector<std::thread> threads;
-    for (const auto& f : work)
-        threads.emplace_back([&go, f, rounds] {
-            while (!go) std::this_thread::yield();
-            for (int i = 0; i < rounds; ++i) f(i);
-        });
-    go = true;
-    for (auto& t : threads) t.join();
-}
 
 transport::GenericSpokeMsg message(const std::string& daemon, const std::string& type, const std::string& json)
 {

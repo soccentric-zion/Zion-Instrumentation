@@ -77,8 +77,9 @@ class MonitorCore
     };
     /// @brief Current configuration.
     /// @return Current configuration.
-    const Config& config() const
+    Config config() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return cfg_;
     }
     /// @brief Apply an istate-delivered config document.
@@ -89,6 +90,7 @@ class MonitorCore
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const Config&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
     /// @brief One sampling pass: samples → window + emit callback (spoke enqueue).
@@ -101,8 +103,9 @@ class MonitorCore
 
     /// @brief High-resolution rolling window (local retention).
     /// @return The high-resolution rolling window.
-    const RollingWindow& window() const
+    RollingWindow window() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return window_;
     }
     /// @brief Sampler access.
@@ -129,7 +132,7 @@ class MonitorCore
     RollingWindow window_;           ///< High-res local window.
     TimeSource& ts_;                  ///< Clock (not owned).
     std::function<void(const MonitorSample&)> emit_;   ///< Sample sink (guarded by mu_).
-    std::mutex mu_;                  ///< Guards emit_.
+    mutable std::mutex mu_;          ///< Guards window_, emit_, cfg_ and on_config_: sampler, ctrl and istate channel threads all call in.
     Config cfg_;                     ///< Current configuration.
     std::function<void(const Config&)> on_config_;   ///< Config-accepted listener.
 };

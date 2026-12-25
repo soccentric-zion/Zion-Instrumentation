@@ -23,6 +23,7 @@
 
 #pragma once
 #include <memory>
+#include <mutex>
 
 #include "instr/alarms/domain.h"
 #include "instr/common/command_table.h"
@@ -61,8 +62,9 @@ class AlarmsCore
     };
     /// @brief Current configuration.
     /// @return Current configuration.
-    const Config& config() const
+    Config config() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return cfg_;
     }
     /// @brief Apply an istate-delivered config document (rejects invalid values loudly).
@@ -76,15 +78,21 @@ class AlarmsCore
         c.escalation_sweep_interval_s = doc.get_double("escalation_sweep_interval_s", 30.0);
         c.snapshot_on_critical = doc.get_bool("snapshot_on_critical", true);
         if (c.escalation_sweep_interval_s <= 0) return Error::make(Errc::InvalidArgument, "escalation_sweep_interval_s must be > 0", "alarms config");
-        cfg_ = c;
         mgr_.set_snapshot_on_critical(c.snapshot_on_critical);
-        if (on_config_) on_config_(cfg_);
+        std::function<void(const Config&)> listener;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            cfg_ = c;
+            listener = on_config_;
+        }
+        if (listener) listener(c);
         return Error::none();
     }
     /// @brief Install a callback fired when a new config is accepted.
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const Config&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
 
@@ -103,17 +111,14 @@ class AlarmsCore
     /// @param f Spoke event routing sink.
     void set_spoke_sink(std::function<void(const AlarmStateEvent&)> f)
     {
-        spoke_sink_ = std::move(f);
-        mgr_.set_event_sink([this](const AlarmStateEvent& ev) {
-            if (spoke_sink_) spoke_sink_(ev);
-        });
+        mgr_.set_event_sink(std::move(f));
     }
 
   private:
     AlarmManager mgr_; ///< State machine and persistence.
     IFileSystem& fs_; ///< Storage backend.
     TimeSource& ts_; ///< Clock.
-    std::function<void(const AlarmStateEvent&)> spoke_sink_; ///< Spoke event routing.
+    mutable std::mutex mu_; ///< Guards cfg_ and on_config_; the manager has its own lock.
     Config cfg_; ///< Current configuration.
     std::function<void(const Config&)> on_config_; ///< Config-accepted listener.
 };

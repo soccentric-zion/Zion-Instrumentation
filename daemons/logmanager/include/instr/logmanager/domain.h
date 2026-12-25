@@ -28,6 +28,7 @@
 #pragma once
 #include <deque>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -92,18 +93,20 @@ class LogStore
     /// @param sources Source specs to configure.
     void configure(const std::vector<SourceSpec>& sources)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         sources_ = sources;
     }
     /// @brief Currently configured sources.
     /// @return The currently configured sources.
-    const std::vector<SourceSpec>& sources() const
+    std::vector<SourceSpec> sources() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return sources_;
     }
     /// @brief Look up a configured source by name.
-    /// @return Pointer to the spec, or NotFound when unknown.
+    /// @return A copy of the spec, or NotFound when unknown.
     /// @param name Source name to look up.
-    Result<const SourceSpec*> find(const std::string& name) const;
+    Result<SourceSpec> find(const std::string& name) const;
 
     /// @brief Append one line; rotates when the active file exceeds the size limit.
     /// @param source Source to append to.
@@ -124,6 +127,7 @@ class LogStore
     /// @param b Storage budget in bytes.
     void set_budget_bytes(uint64_t b)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         budget_bytes_ = b;
     }
 
@@ -160,6 +164,7 @@ class LogStore
     }
     IFileSystem& fs_; ///< Storage backend.
     std::string base_; ///< Base directory for log files.
+    mutable std::mutex mu_; ///< Guards what follows, and rotation against retention.
     std::vector<SourceSpec> sources_; ///< Configured sources.
     std::map<std::string, std::string> runtime_levels_; ///< Runtime level overrides.
     uint64_t budget_bytes_ = 128ull * 1024 * 1024; ///< Per-class storage budget.

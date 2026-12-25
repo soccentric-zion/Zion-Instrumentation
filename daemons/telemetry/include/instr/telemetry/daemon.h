@@ -65,8 +65,9 @@ class TelemetryCore
     };
     /// @brief Current configuration.
     /// @return Current configuration.
-    const Config& config() const
+    Config config() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return cfg_;
     }
     /// @brief Apply an istate-delivered config document (retunes the shaper/buffer live).
@@ -100,14 +101,16 @@ class TelemetryCore
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const Config&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
 
-    /// @brief Registry access.
-    /// @return Registry access.
-    MetricRegistry& registry()
+    /// @brief The registered metrics.
+    /// @return A copy.
+    std::map<std::string, MetricDef> metrics() const
     {
-        return registry_;
+        std::lock_guard<std::mutex> lk(mu_);
+        return registry_.metrics();
     }
     /// @brief Close the open window; the batch joins the unsent ones.
     /// @return The batch, or std::nullopt when no sample was pending.

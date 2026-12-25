@@ -88,7 +88,6 @@ int main(int argc, char** argv)
                 auto cfg_schema = instr::load_daemon_schema(fs, root, "hardware");
                 if (!cfg_schema.ok()) log.warning("hardware", "no JSON Schema installed: " + cfg_schema.error.str() + " — deliveries will be applied unvalidated");
                 if (cfg_schema.ok()) spoke.set_schema(*cfg_schema);
-                spoke.start();
 
                 // Periodic scheduled checks alongside on-demand ones (§7.4). Without
                 // this the device only ever reports the health someone asked for.
@@ -99,6 +98,7 @@ int main(int argc, char** argv)
                     core.manager().set_periodic_interval_s(c.periodic_check_interval_s);
                     checks.set_interval_s(c.enabled ? c.periodic_check_interval_s : 0.0);
                 });
+                spoke.start(); // after the listener: a delivery retunes the checks
                 checks.start();
 
                 instr::sd_notify_ready();

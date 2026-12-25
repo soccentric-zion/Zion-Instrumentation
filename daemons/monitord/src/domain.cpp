@@ -56,6 +56,7 @@ static void push(std::vector<MonitorSample>* v, const MonitorSample& s)
 /// @return Samples produced this tick.
 std::vector<MonitorSample> Sampler::tick()
 {
+    std::lock_guard<std::mutex> lk(tick_mu_);
     std::vector<MonitorSample> out;
     uint64_t now = ts_.mono_ns();
 

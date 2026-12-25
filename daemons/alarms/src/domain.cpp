@@ -121,6 +121,7 @@ Result<std::vector<CatalogEntry>> load_catalog_entries(const std::string& yaml_t
 /// @return The emitted event, or an error.
 Result<AlarmStateEvent> AlarmManager::raise(uint32_t alarm_id, const std::string& owner, const std::string& additional_text, const std::vector<uint32_t>& correlated)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     // Catalog lookup supplies X.733 fields so applications declare ids only.
     std::string sym, probable, specific;
     common::Severity sev = common::SEV_MAJOR;
@@ -199,6 +200,7 @@ Result<AlarmStateEvent> AlarmManager::raise(uint32_t alarm_id, const std::string
 /// @return The emitted event, or NotFound when inactive.
 Result<AlarmStateEvent> AlarmManager::acknowledge(uint32_t alarm_id)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     for (auto& r : active_)
     {
         if (r.alarm_id == alarm_id)
@@ -220,6 +222,7 @@ Result<AlarmStateEvent> AlarmManager::acknowledge(uint32_t alarm_id)
 /// @return The emitted event, or an error.
 Result<AlarmStateEvent> AlarmManager::clear(uint32_t alarm_id, const std::string& owner)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     // Only the owner may clear (applications declare alarms; R5).
     for (auto it = active_.begin(); it != active_.end(); ++it)
     {
@@ -239,12 +242,13 @@ Result<AlarmStateEvent> AlarmManager::clear(uint32_t alarm_id, const std::string
 
 /// @brief Look up an active alarm.
 /// @param alarm_id Alarm to look up.
-/// @return Pointer to the record, or NotFound.
-Result<const AlarmRecord*> AlarmManager::find(uint32_t alarm_id) const
+/// @return A copy of the record, or NotFound.
+Result<AlarmRecord> AlarmManager::find(uint32_t alarm_id) const
 {
+    std::lock_guard<std::mutex> lk(mu_);
     for (const auto& r : active_)
-        if (r.alarm_id == alarm_id) return Result<const AlarmRecord*>::good(&r);
-    return Result<const AlarmRecord*>::fail(Errc::NotFound, "alarm not active", "find");
+        if (r.alarm_id == alarm_id) return Result<AlarmRecord>::good(r);
+    return Result<AlarmRecord>::fail(Errc::NotFound, "alarm not active", "find");
 }
 
 /// @brief Promote stale unacknowledged alarms per the escalation rules.
@@ -252,6 +256,7 @@ Result<const AlarmRecord*> AlarmManager::find(uint32_t alarm_id) const
 /// @return Events emitted by the sweep.
 std::vector<AlarmStateEvent> AlarmManager::escalation_sweep(uint64_t now_mono_ns)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     std::vector<AlarmStateEvent> out;
     for (auto& r : active_)
     {
@@ -304,12 +309,14 @@ std::string AlarmManager::active_json() const
 /// @brief Persist the active table atomically.
 Error AlarmManager::save()
 {
+    std::lock_guard<std::mutex> lk(mu_);
     return fs_.write(db_path_, active_json());
 }
 
 /// @brief Load the active table (tolerates a missing file: nothing active).
 Error AlarmManager::load()
 {
+    std::lock_guard<std::mutex> lk(mu_);
     auto txt = fs_.read(db_path_);
     if (!txt.ok()) return Error::none(); // no persisted table → fresh start
     active_.clear();
@@ -342,6 +349,7 @@ Error AlarmManager::load()
 /// @return Counts of what was added, updated and preserved.
 AlarmManager::MergeStats AlarmManager::merge_catalog(const std::vector<CatalogEntry>& incoming)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     MergeStats st;
     for (const auto& in : incoming)
     {
@@ -382,6 +390,7 @@ AlarmManager::MergeStats AlarmManager::merge_catalog(const std::vector<CatalogEn
 /// @param path Catalog file to write.
 Error AlarmManager::save_catalog(const std::string& path)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     std::ostringstream o;
     o << "# persisted merged alarm catalog (operator edits preserved)\n";
     o << "version: 1\nentries:\n";
@@ -405,6 +414,7 @@ Error AlarmManager::save_catalog(const std::string& path)
 /// @param path Catalog file to read.
 Error AlarmManager::load_catalog(const std::string& path)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     auto txt = fs_.read(path);
     if (!txt.ok()) return Error::none();
     // Parse the persisted catalog (superset of shipped schema: extra
@@ -446,6 +456,7 @@ Error AlarmManager::load_catalog(const std::string& path)
 /// @return The active table as JSON.
 std::string AlarmManager::active_table_json() const
 {
+    std::lock_guard<std::mutex> lk(mu_);
     return active_json();
 }
 

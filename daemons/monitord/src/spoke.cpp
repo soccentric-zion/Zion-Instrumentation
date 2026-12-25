@@ -91,7 +91,10 @@ void MonitorSpoke::start()
 /// @brief Stop the channel and the sampling thread.
 void MonitorSpoke::stop()
 {
-    running_ = false;
+    {
+        std::lock_guard<std::mutex> lk(sample_mu_); // or the loop misses the signal and sleeps on
+        running_ = false;
+    }
     sample_cv_.notify_all(); // do not wait out the remaining sampling interval
     if (sampler_thread_.joinable()) sampler_thread_.join();
     channel_->stop();

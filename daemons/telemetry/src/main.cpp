@@ -69,7 +69,6 @@ int main(int argc, char** argv)
     std::string hub = args.hub_socket.empty() ? run_dir + "/telemetry.sock" : args.hub_socket;
     instr::telemetry::TelemetrySpoke spoke(&core, &log, &table, instr::transport::uds_target(hub), INSTR_VERSION);
     if (cfg_schema.ok()) spoke.set_schema(*cfg_schema);
-    spoke.start();
 
     // §7.8: "at a configured interval sends it to HQ". Without a timer the
     // batch only leaves when an operator types `telemetry_ctrl flush`.
@@ -78,6 +77,7 @@ int main(int argc, char** argv)
         spoke.send_unsent();
     });
     core.set_config_listener([&](const instr::telemetry::TelemetryCore::Config& c) { flusher.set_interval_s(c.enabled ? c.interval : 0.0); });
+    spoke.start(); // after the listener: a delivery retunes the flush
     flusher.start();
 
     instr::sd_notify_ready();

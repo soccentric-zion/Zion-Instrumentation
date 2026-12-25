@@ -88,12 +88,11 @@ int main(int argc, char** argv)
     std::string hub = args.hub_socket.empty() ? run_dir + "/faults.sock" : args.hub_socket;
     instr::faults::FaultsSpoke spoke(&core, &log, &table, instr::transport::uds_target(hub), INSTR_VERSION);
     if (schema.ok()) spoke.set_schema(*schema);
-    spoke.start();
-
     // Backfill first: the kernel boot log is the most diagnostic window there
     // is, and faults starts after userspace. Then follow it continuously —
     // §7.5 is real-time monitoring, not a single read at startup.
     instr::faults::FaultFollower follower(&core, &plat, &ts, &log);
+    spoke.start(); // after the follower: a delivery retunes it
     follower.backfill();
     follower.start();
 

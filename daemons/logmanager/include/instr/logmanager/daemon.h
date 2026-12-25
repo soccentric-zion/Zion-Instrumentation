@@ -69,8 +69,9 @@ class LogCore
     };
     /// @brief Current configuration.
     /// @return Current configuration.
-    const Config& config() const
+    Config config() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return cfg_;
     }
     /// @brief Apply an istate-delivered config document (validated by the spoke's sink).
@@ -81,6 +82,7 @@ class LogCore
     /// @param f Config-accepted listener.
     void set_config_listener(std::function<void(const Config&)> f)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         on_config_ = std::move(f);
     }
 
@@ -88,12 +90,14 @@ class LogCore
     /// @param p Bulk socket path to advertise.
     void set_bulk_socket_path(std::string p)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         bulk_socket_path_ = std::move(p);
     }
     /// @brief Current bulk socket path.
     /// @return The current bulk socket path.
-    const std::string& bulk_socket_path() const
+    std::string bulk_socket_path() const
     {
+        std::lock_guard<std::mutex> lk(mu_);
         return bulk_socket_path_;
     }
 
@@ -165,7 +169,7 @@ class LogCore
     TimeSource& ts_; ///< Clock for timestamps.
     std::function<void(const LogLine&)> sink_; ///< Live line sink (guarded by mu_).
     std::function<std::string(const std::string&)> coredump_resolver_; ///< Platform resolver (guarded by mu_).
-    std::mutex mu_; ///< Guards sink_ and coredump_resolver_.
+    mutable std::mutex mu_; ///< Guards every member but the stores, which take care of themselves.
     Config cfg_; ///< Current configuration.
     std::function<void(const Config&)> on_config_; ///< Config-accepted listener.
     std::string bulk_socket_path_ = "/run/instrumentation/logmanager-bulk.sock"; ///< Bulk socket advertised by bundle-fetch.

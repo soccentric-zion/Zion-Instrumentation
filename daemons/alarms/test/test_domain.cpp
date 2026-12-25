@@ -112,7 +112,7 @@ TEST(AlarmsStateMachine, RaiseActiveAckClear)
 
     auto ack = f.mgr.acknowledge(id);
     ASSERT_TRUE(ack.ok());
-    EXPECT_TRUE((*f.mgr.find(id))->acknowledged);
+    EXPECT_TRUE(f.mgr.find(id)->acknowledged);
 
     auto clr = f.mgr.clear(id, "networkd-app");
     ASSERT_TRUE(clr.ok());

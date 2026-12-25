@@ -84,13 +84,15 @@ Error NetworkdCore::apply_config(const ConfigDocument& doc)
     c.connectivity_probe_interval_s = doc.get_double("connectivity_probe_interval_s", 10.0);
     c.ssh_sweep_interval_s = doc.get_double("ssh_sweep_interval_s", 30.0);
     Error e;
+    std::function<void(const Config&)> listener;
     {
         std::lock_guard<std::mutex> lk(mu_);
         cfg_ = c;
+        listener = on_config_;
         ssh_.set_max_ttl_s(c.remote_ssh_max_ttl_s);
         e = apply_locked(settings::parse(*json));
     }
-    if (on_config_) on_config_(c);
+    if (listener) listener(c);
     JValue detail = JValue::object();
     detail.set("ok", JValue(e.ok()));
     if (!e.ok()) detail.set("error", JValue(e.message));
@@ -157,8 +159,13 @@ std::vector<SshWindow> NetworkdCore::ssh_windows() const
 /// @brief Hand events to the sink.
 void NetworkdCore::emit(const std::vector<std::pair<std::string, std::string>>& events)
 {
-    for (const auto& e : events)
-        if (event_sink_) event_sink_(e.first, e.second);
+    std::function<void(const std::string&, const std::string&)> sink;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        sink = event_sink_;
+    }
+    if (!sink) return;
+    for (const auto& e : events) sink(e.first, e.second);
 }
 
 /// @brief Expire SSH windows and return the events to emit.

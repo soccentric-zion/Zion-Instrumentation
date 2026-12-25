@@ -92,7 +92,6 @@ int main(int argc, char** argv)
     std::string hub = args.hub_socket.empty() ? run_dir + "/alarms.sock" : args.hub_socket;
     instr::alarms::AlarmsSpoke spoke(&core, &log, &table, instr::transport::uds_target(hub), INSTR_VERSION);
     if (cfg_schema.ok()) spoke.set_schema(*cfg_schema);
-    spoke.start();
 
     // Escalation sweep + persistence, on the configured interval (§7.6). An
     // alarm left uncleared must be promoted whether or not anyone is asking.
@@ -101,6 +100,7 @@ int main(int argc, char** argv)
         core.manager().save();
     });
     core.set_config_listener([&](const instr::alarms::AlarmsCore::Config& c) { escalation.set_interval_s(c.enabled ? c.escalation_sweep_interval_s : 0.0); });
+    spoke.start(); // after the listener: a delivery retunes the sweep
     escalation.start();
 
     instr::sd_notify_ready();

@@ -52,12 +52,13 @@ static int level_index(const std::string& l)
 
 /// @brief Look up a configured source by name.
 /// @param name Source name to look up.
-/// @return Pointer to the spec, or NotFound.
-Result<const SourceSpec*> LogStore::find(const std::string& name) const
+/// @return A copy of the spec, or NotFound.
+Result<SourceSpec> LogStore::find(const std::string& name) const
 {
+    std::lock_guard<std::mutex> lk(mu_);
     for (const auto& s : sources_)
-        if (s.name == name) return Result<const SourceSpec*>::good(&s);
-    return Result<const SourceSpec*>::fail(Errc::NotFound, "unknown log source: " + name, "logmanager");
+        if (s.name == name) return Result<SourceSpec>::good(s);
+    return Result<SourceSpec>::fail(Errc::NotFound, "unknown log source: " + name, "logmanager");
 }
 
 /// @brief Append one line, rotating the active file when oversized.
@@ -65,6 +66,7 @@ Result<const SourceSpec*> LogStore::find(const std::string& name) const
 /// @param line Line to store.
 Error LogStore::append(const std::string& source, const LogLine& line)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     const SourceSpec* spec = nullptr;
     for (const auto& s : sources_)
         if (s.name == source) spec = &s;
@@ -133,6 +135,7 @@ uint64_t LogStore::total_bytes() const
 /// @return Counts of what this pass removed.
 LogStore::PruneStats LogStore::enforce_retention(uint64_t now_mono_ns)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     PruneStats st;
     for (const auto& spec : sources_)
     {
@@ -250,6 +253,7 @@ Result<std::vector<LogLine>> LogStore::read_tail(const std::string& source, size
 /// @param level New level name (TRACE..CRITICAL).
 void LogStore::set_runtime_level(const std::string& source, const std::string& level)
 {
+    std::lock_guard<std::mutex> lk(mu_);
     runtime_levels_[source] = level;
 }
 
@@ -258,6 +262,7 @@ void LogStore::set_runtime_level(const std::string& source, const std::string& l
 /// @return The effective runtime level.
 std::string LogStore::runtime_level(const std::string& source) const
 {
+    std::lock_guard<std::mutex> lk(mu_);
     auto it = runtime_levels_.find(source);
     if (it != runtime_levels_.end()) return it->second;
     for (const auto& s : sources_)

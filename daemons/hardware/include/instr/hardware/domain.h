@@ -26,6 +26,7 @@
 
 #pragma once
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -133,6 +134,7 @@ class DeviceManager
     /// @param s Periodic scheduling interval in seconds.
     void set_periodic_interval_s(double s)
     {
+        std::lock_guard<std::mutex> lk(mu_);
         periodic_interval_s_ = s;
     }
     /// @brief Devices whose periodic check is due.
@@ -152,6 +154,7 @@ class DeviceManager
     platform::IPlatform& plat_; ///< Platform primitives (not owned).
     TimeSource& ts_; ///< Clock (not owned).
     platform::DeviceDescriptor desc_; ///< Board device inventory.
+    std::mutex mu_; ///< Guards the schedule below; checks run without it.
     std::map<std::string, uint64_t> last_check_mono_; ///< Last periodic check per device.
     double periodic_interval_s_ = 300; ///< Periodic scheduling interval.
 };
