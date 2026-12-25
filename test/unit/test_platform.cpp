@@ -281,12 +281,20 @@ TEST(NativeJournal, ReadingDoesNotStartAProcessPerRound)
             EXPECT_TRUE(plat.journal_lines("broken", 3)->empty());
             ::usleep(5000);
         }
+        (void)plat.journal_lines("system", 3);
+        for (int i = 0; i < 500; ++i)
+        {
+            std::ifstream f(dir + "/calls");
+            std::string all((std::istreambuf_iterator<char>(f)), {});
+            if (all.find("warning") != std::string::npos) break;
+            ::usleep(10000);
+        }
     }
     ::setenv("PATH", path.c_str(), 1);
     std::ifstream in(dir + "/calls");
     std::stringstream calls;
     calls << in.rdbuf();
-    EXPECT_EQ(calls.str(), "-q -n 3 --no-pager -o short --unit=a; touch " + dir + "/pwned --follow --merge\n-q -n 3 --no-pager -o short --unit=broken --follow --merge\n");
+    EXPECT_EQ(calls.str(), "-q -n 3 --no-pager -o short --unit=a; touch " + dir + "/pwned --follow --merge\n-q -n 3 --no-pager -o short --unit=broken --follow --merge\n-q -n 3 --no-pager -o short --priority=warning --follow\n");
     struct stat st;
     EXPECT_NE(::stat((dir + "/pwned").c_str(), &st), 0);
     EXPECT_LT(::waitpid(-1, nullptr, WNOHANG), 0) << "the followers end with the platform";

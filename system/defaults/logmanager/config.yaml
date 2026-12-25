@@ -2,9 +2,12 @@
 enabled: true
 budget_bytes: 134217728
 sources:
+  # path: a systemd unit, or "kernel", or "system" for the warnings and errors
+  # of everything.
   - name: journal-system
     kind: journal
-    level: INFO
+    path: system
+    level: WARNING
     rotate_size_bytes: 8388608
     retention_files: 5
   # Application log sink (§7.7): colocated applications append lines here and

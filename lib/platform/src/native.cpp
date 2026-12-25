@@ -799,12 +799,14 @@ void NativePlatform::read_kmsg_into(int fd, std::vector<std::string>* out, int m
 }
 
 /// @brief The journalctl call for a unit's last lines.
-/// @param unit Unit name; "kernel" is the kernel's own messages, not a unit.
+/// @param unit Unit name. Two are not units: "kernel" is the kernel's own messages, "system" is
+///   warnings and worse of everything, since all of it would wear the card.
 /// @param max_lines Lines asked for.
 /// @return Program and arguments.
 static std::vector<std::string> journal_command(const std::string& unit, size_t max_lines)
 {
-    return {"journalctl", "-q", "-n", std::to_string(max_lines), "--no-pager", "-o", "short", unit == "kernel" ? "-k" : "--unit=" + unit};
+    const std::string what = unit == "kernel" ? "-k" : unit == "system" ? "--priority=warning" : "--unit=" + unit;
+    return {"journalctl", "-q", "-n", std::to_string(max_lines), "--no-pager", "-o", "short", what};
 }
 
 /// @brief One reading of the journal, by a program that ends.
@@ -847,7 +849,8 @@ Result<std::vector<std::string>> NativePlatform::journal_lines(const std::string
         auto argv = journal_command(unit, max_lines);
         argv.push_back("--follow");
         // Following alone shows this boot only; the last lines before a crash are in the one before.
-        if (unit != "kernel") argv.push_back("--merge");
+        // For the whole system that would store the last ones again at every start.
+        if (unit != "kernel" && unit != "system") argv.push_back("--merge");
         f.lines.clear(); // it begins with the last lines again
         f.started = now;
         f.process = std::make_unique<FollowedProcess>(argv);

@@ -64,7 +64,7 @@ int main(int argc, char** argv)
 
     // Sources are data: config lists which logs to collect and send.
     std::vector<instr::logmanager::SourceSpec> sources = {
-        {"journal-system", "journal", "kernel", "INFO", 8 << 20, 5, 7ull * 24 * 3600, true},
+        {"journal-system", "journal", "system", "WARNING", 8 << 20, 5, 7ull * 24 * 3600, true},
         {"journal-istate", "journal", "instr-istate", "INFO", 8 << 20, 5, 7ull * 24 * 3600, true},
         // Application log sink (§7.7): colocated applications append here and
         // the collector picks the lines up. Shipped by default so an app on a
