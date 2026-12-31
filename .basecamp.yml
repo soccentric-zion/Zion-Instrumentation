@@ -8,8 +8,13 @@ stages:
     run: make setup
   - name: build
     run: make build
+    timeout: 30m
   - name: test
     run: make test
+    timeout: 10m
+    needs: [build]
   - name: lint
     run: 'echo "not applicable: this repository has no linter configured"'
     allow_failure: true
+    timeout: 10m
+    needs: [build]

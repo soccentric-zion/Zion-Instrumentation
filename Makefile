@@ -100,3 +100,8 @@ docker-install: ## Verify Docker is installed and usable without sudo
 .PHONY: lint
 lint:
 	@echo "Zion-Instrumentation: not applicable: this repository has no lint step."
+
+# Standard fleet target: run the same stages as .basecamp.yml locally.
+.PHONY: ci
+ci: ## Run the Basecamp pipeline stages locally (setup, build, test, lint)
+	@./bootstrap.sh
