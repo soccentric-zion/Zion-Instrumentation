@@ -10,3 +10,6 @@ stages:
     run: make build
   - name: test
     run: make test
+  - name: lint
+    run: 'echo "not applicable: this repository has no linter configured"'
+    allow_failure: true
